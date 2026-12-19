@@ -120,6 +120,10 @@ HIGH_ODDS_MIN: int   = int(os.getenv("HIGH_ODDS_MIN", "150"))
 HIGH_ODDS_MAX: int   = int(os.getenv("HIGH_ODDS_MAX", "500"))
 HIGH_ODDS_LIMIT: int = int(os.getenv("HIGH_ODDS_LIMIT", "15"))
 HIGH_ODDS_MIN_EDGE: float = float(os.getenv("HIGH_ODDS_MIN_EDGE", "1.0"))   # puntos de probabilidad
+# Un EV así de alto en un underdog suele ser una cuota atrasada o una noticia ya
+# descontada. Historial nov - dic 2026: con EV >= 4% ganaron 2 de 19 (se
+# esperaban 5); por debajo, 4 de 9 (se esperaban 3.3).
+HIGH_ODDS_SUSPICIOUS_EV: float = float(os.getenv("HIGH_ODDS_SUSPICIOUS_EV", "4.0"))
 TOP_PLAYS_COUNT: int = int(os.getenv("TOP_PLAYS_COUNT", "5"))
 TOP_PLAYS_MAX_ODDS: int = int(os.getenv("TOP_PLAYS_MAX_ODDS", "500"))
 
@@ -1413,10 +1417,13 @@ def high_odds_picks(signals: list) -> list:
             **s,
             "profit_per_10":   round(10 * (dec - 1), 2),
             "ev_per_10":       round(ev / 10, 2),
+            "ev_suspicious":   ev >= HIGH_ODDS_SUSPICIOUS_EV,
             "pinnacle_prob":   fair_prob,
             "implied_prob":    round(implied * 100, 1) if implied is not None else None,
         })
-    out.sort(key=lambda x: x.get("ev") or 0, reverse=True)
+    # Primero las de EV creíble y, dentro de cada grupo, la cuota más baja.
+    # Antes iba por EV descendente, que ponía arriba las que peor salieron.
+    out.sort(key=lambda x: (x["ev_suspicious"], x["odds"]))
     return out[:HIGH_ODDS_LIMIT]
 
 def game_prediction_full(game: dict, sport: str) -> dict:

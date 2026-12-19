@@ -667,7 +667,7 @@ function renderHighOdds(data) {
   const ct = document.getElementById('high-count');
   const desc = document.getElementById('high-desc');
   if (ct) ct.textContent = picks.length;
-  if (desc) desc.textContent = `Underdogs entre +${lo} y +${hi} con EV positivo contra el precio justo de Pinnacle y edge de al menos ${data.high_odds_min_edge ?? 1} pt. Pegan menos seguido: son para stakes chicos.`;
+  if (desc) desc.textContent = `Underdogs entre +${lo} y +${hi} con EV positivo contra el precio justo de Pinnacle y edge de al menos ${data.high_odds_min_edge ?? 1} pt. Primero las de cuota más baja; al final, las de EV sospechosamente alto. Se pierden la mayoría de las veces: son para montos chicos.`;
   el.innerHTML = picks.length
     ? picks.map(renderHighOddsCard).join('')
     : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">Sin underdogs con EV positivo contra Pinnacle ahora mismo.</div></div>`;
@@ -686,6 +686,7 @@ function renderHighOddsCard(sig) {
       </div>
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''} · ${sig.short_market||sig.market||''}</div>
+      ${sig.ev_suspicious ? '<div class="card-reason">⚠ EV sospechoso: revisa lesiones y confirma la cuota</div>' : ''}
       <div class="payout">
         <div>
           <div class="payout-main">Ganas $${(sig.profit_per_10 ?? 0).toFixed(2)} por cada $10</div>

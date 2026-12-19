@@ -146,6 +146,16 @@ class Favorites(unittest.TestCase):
         self.assertEqual([r["outcome"] for r in fav["rows"]], ["B"])
 
 
+class HighOddsOrder(unittest.TestCase):
+    def test_sospechosas_al_final_y_no_se_pierde_ninguna(self):
+        def s(odds, ev):
+            return {"odds": odds, "ev": ev, "decimal_odds": 1 + odds / 100, "edge": 1.5, "book_count": 5,
+                    "fair_source": "sharp:Pinnacle", "probability": 30}
+        out = e.high_odds_picks([s(160, 9.0), s(300, 3.9), s(170, 2.9), s(450, 4.0)])
+        self.assertEqual([(x["odds"], x["ev_suspicious"]) for x in out],
+                         [(170, False), (300, False), (160, True), (450, True)])
+
+
 class SpreadAnchor(unittest.TestCase):
     def test_spread_usa_pinnacle(self):
         soft = [("A", -110, -3.5), ("B", -110, 3.5)]
