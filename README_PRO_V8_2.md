@@ -4,6 +4,7 @@
 
 ### ev_engine.py
 - Caché thread-safe con `threading.Lock` (seguro en Gunicorn multi-worker)
+- Las cuotas también se guardan en la base del historial (`DATABASE_URL`): un reinicio de Render no las vuelve a cobrar
 - Logging estructurado con `logging` — errores visibles en Render logs
 - `smooth_validation` descompuesta en componentes testeables
 - `best_price_filtered` registra warning cuando usa precio fallback
