@@ -115,50 +115,6 @@ class PersistentOdds(unittest.TestCase):
             self.assertEqual(e.fetch_odds("x")[0], ["ok"])
 
 
-class ReliablePicks(unittest.TestCase):
-    OK = dict(prob=62, val=70, ev=2.0, edge=1.2, odds=-150, books=6)
-
-    def color(self, **kw):
-        return e.classify_efficiency(**{**self.OK, **kw})[0]
-
-    def test_probable_llega_a_menos_2_y_solido_nunca_es_negativo(self):
-        self.assertEqual(self.color(pick_id="p"), "green")
-        self.assertEqual(self.color(ev=-0.1, edge=-0.1, pick_id="p"), "blue")
-        for prob, val, odds in ((62, 70, -150), (51, 53, -108)):
-            self.assertEqual(self.color(prob=prob, val=val, odds=odds, ev=-2.0, edge=-1.2), "blue")
-            self.assertEqual(self.color(prob=prob, val=val, odds=odds, ev=-2.1, edge=-1.2), "red")
-
-    def test_cuota_alta_sigue_exigiendo_ev_positivo(self):
-        self.assertEqual(self.color(prob=30, val=35, odds=230, ev=-0.5, edge=-0.2), "red")
-
-    def test_exige_pinnacle(self):
-        self.assertEqual(self.color(anchored=False), "red")
-        self.assertEqual(self.color(prob=30, val=35, odds=260, anchored=False), "red")
-
-    def test_cuota_pareja_es_probable_y_la_alta_no(self):
-        self.assertEqual(self.color(prob=51, val=53, odds=100), "blue")
-        self.assertEqual(self.color(prob=30, val=35, odds=260), "gold")
-
-    def test_devig_conservador(self):
-        q = [100 / 500, 500 / 600]
-        fair = e.conservative_devig(q)
-        self.assertLess(fair[0], q[0] / sum(q))
-        self.assertAlmostEqual(fair[1], q[1] / sum(q))
-        for a, b in zip(e.conservative_devig([0.52, 0.52]), (0.5, 0.5)):
-            self.assertAlmostEqual(a, b)
-
-    def test_cuota_minima_deja_ev_no_negativo(self):
-        self.assertEqual(e.min_playable_odds(50), 100)
-        self.assertEqual(e.min_playable_odds(60), -150)
-        for p in (12.3, 38.9, 49.9, 55.1, 63.7, 84.9):
-            self.assertGreaterEqual(e.calculate_ev(p / 100, e.american_to_decimal(e.min_playable_odds(p))), -1e-9)
-
-    def test_sin_valor_no_se_rellena(self):
-        red = {"color": "red", "odds": -110, "edge": -1, "book_count": 5}
-        blue = {**red, "color": "blue", "edge": 1}
-        self.assertEqual([p["color"] for p in e.top_plays([red, blue])], ["blue"])
-
-
 class SpreadAnchor(unittest.TestCase):
     def test_spread_usa_pinnacle(self):
         soft = [("A", -110, -3.5), ("B", -110, 3.5)]
@@ -168,16 +124,15 @@ class SpreadAnchor(unittest.TestCase):
         pa, pb = 130 / 230, 100 / 210
         self.assertEqual(sigs["A"]["fair_source"], "sharp:Pinnacle")
         self.assertEqual(sigs["B"]["fair_source"], "sharp:Pinnacle")
-        want = e.conservative_devig([pa, pb])
-        self.assertAlmostEqual(sigs["A"]["probability"], round(want[0] * 100, 1))
-        self.assertAlmostEqual(sigs["B"]["probability"], round(want[1] * 100, 1))
+        self.assertAlmostEqual(sigs["A"]["probability"], round(pa / (pa + pb) * 100, 1))
+        self.assertAlmostEqual(sigs["B"]["probability"], round(pb / (pa + pb) * 100, 1))
 
     def test_no_mezcla_lineas_espejo(self):
         rows = [{"bookmaker": "Pinnacle", "market": "spreads", "name": n, "price": p, "point": pt}
                 for n, p, pt in (("A", -110, -3.5), ("B", -110, 3.5), ("A", -400, 3.5), ("B", 300, -3.5))]
         fair, _, _ = e.sharp_or_consensus_fair(rows)
         self.assertAlmostEqual(fair[("A", -3.5)], 0.5)
-        self.assertAlmostEqual(fair[("A", 3.5)], e.conservative_devig([0.8, 0.25])[0])
+        self.assertAlmostEqual(fair[("A", 3.5)], 0.8 / 1.05)
 
     def test_total_y_moneyline_siguen_anclados(self):
         for market, outs in (("totals", [("Over", -110, 44.5), ("Under", -110, 44.5)]),

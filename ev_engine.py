@@ -151,13 +151,8 @@ EFFICIENCY_MIN_EDGE_BLUE  = -1.5   # piso de edge para PROBABLE
 # de underdog con EV positivo llegaron siquiera a PROBABLE. edge/prob/val
 # se mantienen como compuertas adicionales (corroboracion cruzada, calidad
 # de precio), pero ya no alcanzan por si solas para pisar el EV real.
-EFFICIENCY_MIN_EV_GREEN = 0.5    # SÓLIDO: siempre EV positivo (ver histéresis)
-EFFICIENCY_MIN_EV_BLUE  = float(os.getenv("PROBABLE_MIN_EV", "-2.0"))   # PROBABLE
-# v8.9: PROBABLE llega a -2% por decisión del usuario, para ver más picks; la
-# tarjeta avisa cuando el EV es negativo. Medido con marcadores reales (1453
-# partidos, ago - dic 2026): las 13102 señales con EV < 0 rindieron -3.4%
-# (+-1), o sea que el EV negativo se cumple. Lo que sigue describe el piso
-# anterior (-1.0), que se deja como historia.
+EFFICIENCY_MIN_EV_GREEN = 0.0    # SÓLIDO exige EV real >= 0
+EFFICIENCY_MIN_EV_BLUE  = -1.0   # PROBABLE tolera EV negativo hasta -1.0%
 # Ampliado de -0.5 a -1.0 (ver PROBATE_FALLBACK_* abajo): objetivo es
 # mostrar mas picks reales basados en EV sin bajar el piso de SOLIDO.
 # Simulado contra 33 capturas reales de produccion (13 ago - 4 sep 2026,
@@ -791,26 +786,6 @@ def _line_key(o: dict, ref_name: str):
         return -point
     return point
 
-UNDERDOG_PROB = 0.40
-
-def conservative_devig(implied: list[float]) -> list[float]:
-    """Probabilidad justa de cada punta. De-vig proporcional, salvo en
-    underdogs (menos de UNDERDOG_PROB): ahí sobrestima y fabrica EV positivo,
-    así que se toma el menor entre proporcional y potencia (q^k con suma 1).
-    Las puntas pueden sumar algo menos de 1."""
-    total = sum(implied)
-    prop = [q / total for q in implied]
-    if total <= 1:
-        return prop
-    lo, hi = 1.0, 10.0
-    for _ in range(60):
-        k = (lo + hi) / 2
-        if sum(q ** k for q in implied) > 1:
-            lo = k
-        else:
-            hi = k
-    return [min(p, q ** hi) if p < UNDERDOG_PROB else p for p, q in zip(prop, implied)]
-
 def sharp_or_consensus_fair(outcomes: list) -> tuple[dict, dict, dict]:
     """
     Fair price anclado a una casa sharp cuando esta disponible, en vez del
@@ -858,12 +833,11 @@ def sharp_or_consensus_fair(outcomes: list) -> tuple[dict, dict, dict]:
             total = sum(p for _, _, p in items)
             if total <= 0:
                 continue
-            fairs = conservative_devig([p for _, _, p in items])
-            for (name, point, _), p_fair in zip(items, fairs):
+            for name, point, p in items:
                 key = (name, point)
                 if source.get(key, "consensus") != "consensus":
                     continue  # ya anclado por una casa sharp de mayor prioridad
-                fair[key] = clamp(p_fair, 0.01, 0.99)
+                fair[key] = clamp(p / total, 0.01, 0.99)
                 source[key] = f"sharp:{book}"
 
     return fair, counts, source
@@ -1045,7 +1019,7 @@ def smooth_validation(prob, odds, books, ev=0.0, edge=0.0) -> float:
 # ---------------------------------------------------------------------------
 # Clasificación EFICIENCIA (MLB/NBA/NHL)
 # ---------------------------------------------------------------------------
-def efficiency_failure_reason(prob, val, ev, odds, odds_ok, books=None, books_ok=True, anchored=True) -> str:
+def efficiency_failure_reason(prob, val, ev, odds, odds_ok, books=None, books_ok=True) -> str:
     """
     Detalla contra qué umbral(es) del piso más bajo antes de EVITAR
     (EFFICIENCY_MIN_EV_BLUE, o el fallback de prob/val de PROBABLE) falló
@@ -1063,22 +1037,15 @@ def efficiency_failure_reason(prob, val, ev, odds, odds_ok, books=None, books_ok
         fails.append(f"Odds {odds} peor que {EFFICIENCY_MAX_ODDS}")
     if not books_ok:
         fails.append(f"{books} casa(s) <{EFFICIENCY_MIN_BOOKS} — sin corroboracion suficiente")
-    if not anchored:
-        fails.append("Sin precio de Pinnacle para comprobar el valor")
     if not fails:
         return "No cumple criterios de eficiencia."
     return "Falla: " + " · ".join(fails)
 
-def classify_efficiency(prob, val, ev, edge, odds, books=None, pick_id: Optional[str] = None,
-                        anchored: bool = True) -> tuple[str, str, str, str]:
-    """anchored: el precio justo sale de Pinnacle. Sin él no se recomienda:
-    medido con marcadores reales, los EV positivos calculados con LowVig o
-    consenso rindieron -28% (+-14, 288 señales)."""
+def classify_efficiency(prob, val, ev, edge, odds, books=None, pick_id: Optional[str] = None) -> tuple[str, str, str, str]:
     ev    = ev or 0.0
     edge  = edge or 0.0
     odds_ok  = odds is None or odds >= EFFICIENCY_MAX_ODDS
     books_ok = books is not None and books >= EFFICIENCY_MIN_BOOKS
-    quality_ok = odds_ok and books_ok and anchored
 
     # Histéresis del piso de SÓLIDO: sin esto, un pick justo en el borde
     # (EV/edge apenas sobre el piso) entra y sale de SÓLIDO con el ruido
@@ -1093,12 +1060,12 @@ def classify_efficiency(prob, val, ev, edge, odds, books=None, pick_id: Optional
         min_edge_green -= EFFICIENCY_GREEN_EXIT_EDGE_BUFFER
 
     if (ev >= min_ev_green and prob >= EFFICIENCY_MIN_PROB and val >= EFFICIENCY_MIN_VAL
-            and edge >= min_edge_green and quality_ok):
+            and edge >= min_edge_green and odds_ok and books_ok):
         _remember_tier(pick_id, "green")
         return "green", "🔒 SÓLIDO", "Favorito con alta probabilidad y buen valor.", "0.5u-1u"
 
     if (ev >= EFFICIENCY_MIN_EV_BLUE and prob >= 58 and val >= 60 and edge >= EFFICIENCY_MIN_EDGE_BLUE
-            and quality_ok):
+            and odds_ok and books_ok):
         _remember_tier(pick_id, "blue")
         return "blue", "📌 PROBABLE", "Alta probabilidad pero precio ajustado.", "0.25u"
 
@@ -1114,23 +1081,32 @@ def classify_efficiency(prob, val, ev, edge, odds, books=None, pick_id: Optional
     # EVITAR (verificado contra 33 capturas reales: 53 señales promovidas,
     # EV% promedio +0.66%; 21 correctamente a EVITAR, EV% promedio -1.31%).
     if (ev >= EFFICIENCY_MIN_EV_BLUE and prob >= PROBABLE_FALLBACK_MIN_PROB and val >= PROBABLE_FALLBACK_MIN_VAL
-            and quality_ok):
+            and odds_ok and books_ok):
         _remember_tier(pick_id, "blue")
         return "blue", "📌 PROBABLE", "Probabilidad moderada con EV real dentro del piso — mayor riesgo que el gate normal.", "0.1u-0.25u"
 
-    # Por debajo del piso de probabilidad: las cuotas parejas (menos de
-    # +HIGH_ODDS_MIN, casi todos los spreads y totales) son PROBABLE con el
-    # mismo piso de EV; los underdogs de cuota alta exigen EV positivo, tienen
-    # etiqueta propia y solo se muestran en Cuotas Altas.
-    if ev >= EFFICIENCY_MIN_EV_BLUE and quality_ok and (
-            prob >= PROBABLE_FALLBACK_MIN_PROB or (odds is not None and odds < HIGH_ODDS_MIN)):
-        _remember_tier(pick_id, "blue")
-        return "blue", "📌 PROBABLE", f"Cuota pareja, EV {ev:+.1f}%.", "0.1u"
-    if ev > 0 and quality_ok:
+    # Salvaguarda: un EV real positivo nunca debe terminar en EVITAR aunque
+    # prob/val (bajos por diseño en un underdog) no lleguen al piso de
+    # arriba — ese es exactamente el bug diagnosticado (underdog con EV
+    # positivo marcado EVITAR). odds_ok/books_ok se mantienen: no son el
+    # sesgo de Validación que se esta corrigiendo, son filtros de calidad de
+    # dato (precio demasiado corto / poca corroboracion entre casas).
+    #
+    # v8.7.1: PROBABLE respeta el piso de probabilidad (PROBABLE_FALLBACK_
+    # MIN_PROB). Antes esta salvaguarda devolvia PROBABLE sin mirar la
+    # probabilidad, y en produccion llenaba PROBABLE de underdogs de +700 a
+    # +2500 con 4-13% de probabilidad (18 de 19 PROBABLE el 24-nov). Un EV
+    # positivo por debajo del piso es un underdog de cuota alta: etiqueta
+    # propia (gold, "CUOTA ALTA"), que solo se muestra en Cuotas Altas
+    # (ver high_odds_picks) y no entra a SOLIDO/PROBABLE/Mejores Jugadas.
+    if ev > 0 and odds_ok and books_ok:
+        if prob >= PROBABLE_FALLBACK_MIN_PROB:
+            _remember_tier(pick_id, "blue")
+            return "blue", "📌 PROBABLE", f"EV real positivo ({ev:.1f}%) pero no cumple el resto de las compuertas de calidad.", "0.1u"
         _remember_tier(pick_id, "gold")
-        return "gold", "💰 CUOTA ALTA", f"Underdog con EV positivo ({ev:.1f}%) y probabilidad {prob:.1f}% — solo para Cuotas Altas.", "0.1u"
+        return "gold", "💰 CUOTA ALTA", f"Underdog con EV positivo ({ev:.1f}%) y probabilidad {prob:.1f}% bajo el piso de PROBABLE — solo para Cuotas Altas.", "0.1u"
 
-    reason = efficiency_failure_reason(prob, val, ev, odds, odds_ok, books, books_ok, anchored)
+    reason = efficiency_failure_reason(prob, val, ev, odds, odds_ok, books, books_ok)
     _remember_tier(pick_id, "red")
     return "red", "⚠ EVITAR", reason, "0u"
 
@@ -1140,20 +1116,7 @@ def classify_efficiency(prob, val, ev, edge, odds, books=None, pick_id: Optional
 def confidence_score(v) -> float:
     return round(clamp((v or 0) / 10, 0.1, 9.9), 1)
 
-def min_playable_odds(prob: Optional[float]) -> Optional[int]:
-    """Peor cuota americana con la que el pick todavía no pierde valor
-    (EV = 0), redondeada a favor del que apuesta."""
-    if not prob or not 0 < prob < 100:
-        return None
-    profit = 100.0 / prob - 1
-    if profit >= 1:
-        return math.ceil(round(profit * 100, 6))
-    return -math.floor(round(100 / profit, 6))
-
 def enrich(sig: dict) -> dict:
-    sig["min_odds"] = min_playable_odds(sig.get("probability"))
-    fd = sig.get("fanduel_odds")
-    sig["fanduel_ev"] = safe_ev_edge(sig["probability"] / 100, fd)[0] if fd is not None else None
     sig["confidence_score"] = confidence_score(sig.get("validation"))
     sig["is_bet_recommendation"] = sig.get("color") in ("green", "blue", "yellow")
     sig["kelly_score"] = kelly_score(sig)
@@ -1184,8 +1147,7 @@ def moneyline_efficiency(game: dict, sport: str) -> list[dict]:
         books = counts.get((name, _point), 0)
         val   = smooth_validation(prob, odds, books, ev, edge)
         pick_id = f"{sport}:{game.get('away_team')}@{game.get('home_team')}:{game.get('commence_time')}:ML:{name}"
-        color, label, reason, stake = classify_efficiency(prob, val, ev, edge, odds, books, pick_id=pick_id,
-                                                         anchored=source.get((name, _point)) == "sharp:Pinnacle")
+        color, label, reason, stake = classify_efficiency(prob, val, ev, edge, odds, books, pick_id=pick_id)
 
         fd_odds = fanduel_price(outs, name)
         signals.append(enrich({
@@ -1244,8 +1206,7 @@ def spread_signals(game: dict, sport: str) -> list[dict]:
         books = counts.get((name, point), 0)
         val   = smooth_validation(prob, odds, books, ev, edge)
         pick_id = f"{sport}:{game.get('away_team')}@{game.get('home_team')}:{game.get('commence_time')}:SPR:{name}:{point}"
-        color, label, reason, stake = classify_efficiency(prob, val, ev, edge, odds, books, pick_id=pick_id,
-                                                         anchored=source.get((name, point)) == "sharp:Pinnacle")
+        color, label, reason, stake = classify_efficiency(prob, val, ev, edge, odds, books, pick_id=pick_id)
         fd_odds   = fanduel_price(outs, name, point)
         point_str = (f"+{point}" if (point or 0) > 0 else str(point)) if point is not None else ""
         selection = f"{name} {point_str}".strip()
@@ -1296,8 +1257,7 @@ def total_signals(game: dict, sport: str) -> list[dict]:
         books = counts.get((name, point), 0)
         val   = smooth_validation(prob, odds, books, ev, edge)
         pick_id = f"{sport}:{game.get('away_team')}@{game.get('home_team')}:{game.get('commence_time')}:TOT:{name}:{point}"
-        color, label, reason, stake = classify_efficiency(prob, val, ev, edge, odds, books, pick_id=pick_id,
-                                                         anchored=source.get((name, point)) == "sharp:Pinnacle")
+        color, label, reason, stake = classify_efficiency(prob, val, ev, edge, odds, books, pick_id=pick_id)
         fd_odds   = fanduel_price(outs, name, point)
         point_str = str(point) if point is not None else ""
         signals.append(enrich({
@@ -1387,17 +1347,17 @@ def top_plays(game_best: list, n: int = TOP_PLAYS_COUNT) -> list:
     """
     "Mejores Jugadas del Día": las n mejores de todas las ligas juntas, un
     pick por partido (game_best ya viene de best_signal_for_game). Orden:
-    jerarquía de color (SÓLIDO > PROBABLE) y dentro de cada una
+    jerarquía de color (SÓLIDO > PROBABLE > EVITAR) y dentro de cada una
     ranking_edge — el mismo criterio que elige el pick de cada partido.
-    Si no hay ninguno queda vacía: no se rellena con EVITAR.
+    Si no hay n picks verdes/azules se completa con los mejores EVITAR (con
+    su etiqueta visible), así la sección solo queda vacía si no hay juegos.
     No reclasifica nada: color/label son los de classify_efficiency.
     """
     # Nunca cuotas mayores a TOP_PLAYS_MAX_ODDS (+500) ni cuotas altas sin
     # Pinnacle como ancla (no_sharp_anchor): son las que inflan el EV.
     eligible = [
         s for s in game_best
-        if s.get("color") in ("green", "blue")
-        and (s.get("odds") or 0) <= TOP_PLAYS_MAX_ODDS and not s.get("no_sharp_anchor")
+        if (s.get("odds") or 0) <= TOP_PLAYS_MAX_ODDS and not s.get("no_sharp_anchor")
     ]
     ranked = sorted(
         eligible,
@@ -1706,7 +1666,7 @@ def build_mltotal_ticket(name: str, pool: list, games_target: int, color: str, r
 # ---------------------------------------------------------------------------
 def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     dash: dict = {
-        "mode":             "Pro v8.9 - Multi-liga",
+        "mode":             "Pro v8.7 - Multi-liga",
         "cache_ttl_seconds": CACHE_TTL,
         "refresh_interval_min": REFRESH_INTERVAL_MIN,
 
@@ -1873,10 +1833,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     # literalmente no hay 3 patas que superen el piso hoy (build_ticket ya
     # lo garantiza). El tope por mercado evita que ML monopolice las patas
     # cuando hay Spread/Total disponibles.
-    # Solo patas con valor comprobado contra Pinnacle: en un parlay el vig de
-    # cada pata se multiplica, y una sin ventaja arruina las demás.
-    _valued = [s for s in all_signals if s.get("color") in ("green", "blue", "gold") and (s.get("ev") or 0) > 0]
-    _parlay_pool = sorted(_valued, key=sorter_kelly, reverse=True)
+    _parlay_pool = sorted(all_signals, key=sorter_kelly, reverse=True)
     dash["ticket_3"]  = build_ticket("🎯 Parlay Mixto — 3 Legs",  _parlay_pool, 3,  ticket_ok_market, "yellow", "Bajo",  "3 mejores picks del día por Score Kelly (ML/Spread/Total).", max_per_market=_market_cap(3))
     dash["ticket_6"]  = build_ticket("🔥 Parlay Mixto — 6 Legs",  _parlay_pool, 6,  ticket_ok_market, "yellow", "Medio", "6 mejores picks del día por Score Kelly (ML/Spread/Total).", max_per_market=_market_cap(6))
     dash["ticket_10"] = build_ticket("⭐ Parlay Mixto — 10 Legs", _parlay_pool, 10, ticket_ok_market, "yellow", "Alto",  "10 mejores picks del día por Score Kelly (ML/Spread/Total).", max_per_market=_market_cap(10))
@@ -1887,7 +1844,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     # siempre entran ambas patas del partido elegido, y solo entran
     # partidos donde al menos una pata supera TICKET_MIN_SCORE (mismo piso
     # que Parlay Mixto).
-    _parlay_pool_mltotal = [s for s in _valued if s.get("market") != "Spread"]
+    _parlay_pool_mltotal = [s for s in all_signals if s.get("market") != "Spread"]
     dash["ticket_mltotal_3"]  = build_mltotal_ticket("🎯 Parlay ML+Total — 3 Juegos",  _parlay_pool_mltotal, 3,  "yellow", "Bajo",  "3 mejores juegos del día por Score Kelly combinado (ML+Total).")
     dash["ticket_mltotal_6"]  = build_mltotal_ticket("🔥 Parlay ML+Total — 6 Juegos",  _parlay_pool_mltotal, 6,  "yellow", "Medio", "6 mejores juegos del día por Score Kelly combinado (ML+Total).")
     dash["ticket_mltotal_10"] = build_mltotal_ticket("⭐ Parlay ML+Total — 10 Juegos", _parlay_pool_mltotal, 10, "yellow", "Alto",  "10 mejores juegos del día por Score Kelly combinado (ML+Total).")

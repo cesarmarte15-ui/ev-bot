@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>EV Bot Pro v8.9</title>
+<title>EV Bot Pro v8.7</title>
 <style>
   :root {
     --bg:#141a24; --bg2:#1e2a3a; --bg3:#232b3e; --border:#2e3a52;
@@ -252,7 +252,7 @@
   <div class="logo">
     <span class="logo-icon">📊</span>
     <span class="logo-text">EV Bot Pro</span>
-    <span class="version-badge">v8.9</span>
+    <span class="version-badge">v8.7</span>
   </div>
   <div class="header-datetime" id="header-datetime">🕐 --</div>
   <div class="header-right">
@@ -294,7 +294,7 @@
       <span class="section-title" id="top-title">⭐ Mejores Jugadas del Día — todas las ligas</span>
       <span class="section-count" id="top-count">0</span>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Los mejores picks según el precio de Pinnacle, uno por partido (máximo 5). Primero los de mejor valor. Los marcados con ⚠ tienen EV negativo: a esa cuota se pierde dinero a la larga.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Las 5 mejores del día, un pick por partido, con su etiqueta de calidad. Primero SÓLIDO, después PROBABLE; si no alcanzan, se completa con EVITAR (marcadas como no jugables). Nunca cuotas mayores a +500: los underdogs con valor están en Cuotas Altas.</p>
     <div class="cards-grid" id="top-grid"></div>
   </div>
 
@@ -326,14 +326,14 @@
       <span class="section-title">🔒 Sólido</span>
       <span class="section-count" id="eff-green-count">0</span>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Todas las ligas — Favoritos con ≥60% de probabilidad y EV positivo contra Pinnacle.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Todas las ligas — Favoritos con ≥60% de probabilidad y edge real positivo.</p>
     <div class="cards-grid" id="efficiency-green-grid"></div>
 
     <div class="section-header" style="margin-top:36px">
       <span class="section-title">📌 Probable</span>
       <span class="section-count" id="eff-blue-count">0</span>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">EV de -2% o mejor contra Pinnacle. Incluye cuotas parejas (menos de +150), como spreads y totales. Los de EV negativo llevan ⚠.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">EV real ≥ -1.0%. Incluye señales de probabilidad moderada (55-58%) que califican solo por su EV real, sin exigirles el piso de probabilidad/validación completo.</p>
     <div class="cards-grid" id="efficiency-blue-grid"></div>
 
     <div class="section-header" style="margin-top:36px">
@@ -357,7 +357,7 @@
   <!-- TICKETS -->
   <div class="tab-content" id="content-tickets">
     <div class="section-header"><span class="section-title">🎯 Parlay Mixto</span></div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Picks de los 3 mercados (ML · Spread · Total) con EV positivo contra Pinnacle, ordenados por Score Kelly (piso ≥0.6 por pata). Un parlay es más arriesgado que sus picks por separado.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Picks de los 3 mercados (ML · Spread · Total) ordenados por Score Kelly (piso ≥0.6 por pata).</p>
     <div class="parlay-selector" id="parlay-mixto-selector">
       <button class="parlay-opt active" data-legs="3"  onclick="selectParlayLegs('mixto',3)">3 patas</button>
       <button class="parlay-opt"        data-legs="6"  onclick="selectParlayLegs('mixto',6)">6 patas</button>
@@ -368,7 +368,7 @@
     <div class="section-divider"></div>
 
     <div class="section-header" style="margin-top:0"><span class="section-title">🎯 Parlay ML + Total</span></div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Solo Moneyline y Total (sin Spread), juegos ordenados por Score Kelly combinado. Todas las patas tienen EV positivo contra Pinnacle.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:12px">Solo Moneyline y Total (sin Spread), juegos ordenados por Score Kelly combinado (piso ≥0.6 en al menos una pata).</p>
     <div class="parlay-selector" id="parlay-mltotal-selector">
       <button class="parlay-opt active" data-legs="3"  onclick="selectParlayLegs('mltotal',3)">3 juegos</button>
       <button class="parlay-opt"        data-legs="6"  onclick="selectParlayLegs('mltotal',6)">6 juegos</button>
@@ -631,7 +631,7 @@ function renderTopPlays(data) {
   if (ct) ct.textContent = picks.length;
   el.innerHTML = picks.length
     ? picks.map(renderCard).join('')
-    : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">${(data.all_games||[]).length ? `Hoy no hay picks que cumplan las reglas (${data.all_games.length} partidos revisados). Lo mejor es no apostar.` : 'No hay juegos por empezar hoy.'}</div></div>`;
+    : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">No hay juegos por empezar hoy en ninguna liga.</div></div>`;
 }
 
 // ── CUOTAS ALTAS ──────────────────────────────────────────
@@ -642,7 +642,7 @@ function renderHighOdds(data) {
   const ct = document.getElementById('high-count');
   const desc = document.getElementById('high-desc');
   if (ct) ct.textContent = picks.length;
-  if (desc) desc.textContent = `Underdogs entre +${lo} y +${hi} con EV positivo contra el precio justo de Pinnacle y edge de al menos ${data.high_odds_min_edge ?? 1} pt. Se pierden la mayoría de las veces y todavía no demostraron ser rentables: si apostás, montos mínimos.`;
+  if (desc) desc.textContent = `Underdogs entre +${lo} y +${hi} con EV positivo contra el precio justo de Pinnacle y edge de al menos ${data.high_odds_min_edge ?? 1} pt. Pegan menos seguido: son para stakes chicos.`;
   el.innerHTML = picks.length
     ? picks.map(renderHighOddsCard).join('')
     : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">Sin underdogs con EV positivo contra Pinnacle ahora mismo.</div></div>`;
@@ -661,7 +661,6 @@ function renderHighOddsCard(sig) {
       </div>
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''} · ${sig.short_market||sig.market||''}</div>
-      ${minOddsLine(sig)}
       <div class="payout">
         <div>
           <div class="payout-main">Ganas $${(sig.profit_per_10 ?? 0).toFixed(2)} por cada $10</div>
@@ -765,10 +764,14 @@ function renderCard(sig) {
   const val      = sig.validation  != null ? sig.validation.toFixed(1)      : '--';
   const ev       = sig.ev != null ? (sig.ev>0?'+':'')+sig.ev.toFixed(1)+'%' : '--';
   const mktName  = sig.market || 'Moneyline';
-  const pickText = `${sig.selection||''} · ${sig.short_market||mktName} · ${oddsStr} · ${sig.bookmaker||''}`;
-  const oddsBlock = `<span class="odds-badge ${odds>0?'odds-pos':'odds-neg'}">${oddsStr}</span>`;
+  const fdOddsRaw = sig.fanduel_available ? sig.fanduel_odds : odds;
+  const fdOddsStr = fmtOdds(fdOddsRaw) || oddsStr;
+  const fdPickText = `${sig.selection||''} · ${sig.short_market||mktName} · ${fdOddsStr}`;
+  const fdOddsBlock = sig.fanduel_available
+    ? `<span class="odds-badge ${sig.fanduel_odds>0?'odds-pos':'odds-neg'}">${fmtOdds(sig.fanduel_odds)}</span>`
+    : `<span class="fd-no-odds">⚠ Sin FD — mejor: ${oddsStr}</span>`;
   const copyAction = copyable
-    ? `<button class="btn-copy" data-pick="${escAttr(pickText)}" onclick="copyPick(this,this.dataset.pick)">Copiar</button>`
+    ? `<button class="btn-copy" data-pick="${escAttr(fdPickText)}" onclick="copyPick(this,this.dataset.pick)">Copiar</button>`
     : `<span class="btn-no-copy" title="EVITAR — no cumple los criterios mínimos, no es un pick jugable">No jugable</span>`;
 
   return `
@@ -780,15 +783,14 @@ function renderCard(sig) {
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''}</div>
       ${noSharpBadge(sig)}
-      ${minOddsLine(sig)}
       ${color==='red' && sig.reason ? `<div class="card-reason">${sig.reason}</div>` : ''}
       <div class="fd-pick">
         <div>
-          <div class="fd-pick-label">🏦 ${sig.bookmaker||'--'}</div>
-          <div class="fd-pick-text">${sig.selection||''} · ${sig.short_market||mktName}</div>
+          <div class="fd-pick-label">📋 FanDuel Pick</div>
+          <div class="fd-pick-text">${fdPickText}</div>
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px">
-          ${oddsBlock}
+          ${fdOddsBlock}
           ${copyAction}
         </div>
       </div>
@@ -798,7 +800,7 @@ function renderCard(sig) {
         <div class="stat"><div class="stat-val">${ev}</div><div class="stat-lbl">EV%</div></div>
       </div>
       <div class="card-footer">
-        <span class="book-line">${fanduelLine(sig)}</span>
+        <span class="book-line">🏦 Mejor precio: ${sig.bookmaker||'--'} ${oddsStr}</span>
         <span class="card-stake">${sig.stake||'0u'}</span>
       </div>
     </div>`;
@@ -816,8 +818,12 @@ function renderEdgeCard(sig) {
   const val      = sig.validation  != null ? sig.validation.toFixed(1)      : '--';
   const ev       = sig.ev != null ? (sig.ev>0?'+':'')+sig.ev.toFixed(1)+'%' : '--';
   const mktName  = sig.market || 'Moneyline';
-  const pickText = `${sig.selection||''} · ${sig.short_market||mktName} · ${oddsStr} · ${sig.bookmaker||''}`;
-  const oddsBlock = `<span class="odds-badge ${odds>0?'odds-pos':'odds-neg'}">${oddsStr}</span>`;
+  const fdOddsRaw = sig.fanduel_available ? sig.fanduel_odds : odds;
+  const fdOddsStr = fmtOdds(fdOddsRaw) || oddsStr;
+  const fdPickText = `${sig.selection||''} · ${sig.short_market||mktName} · ${fdOddsStr}`;
+  const fdOddsBlock = sig.fanduel_available
+    ? `<span class="odds-badge ${sig.fanduel_odds>0?'odds-pos':'odds-neg'}">${fmtOdds(sig.fanduel_odds)}</span>`
+    : `<span class="fd-no-odds">⚠ Sin FD — mejor: ${oddsStr}</span>`;
 
   return `
     <div class="card">
@@ -828,15 +834,14 @@ function renderEdgeCard(sig) {
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''}</div>
       ${noSharpBadge(sig)}
-      ${sig.ev > 0 ? minOddsLine(sig) : ''}
       <div class="fd-pick">
         <div>
-          <div class="fd-pick-label">🏦 ${sig.bookmaker||'--'}</div>
-          <div class="fd-pick-text">${sig.selection||''} · ${sig.short_market||mktName}</div>
+          <div class="fd-pick-label">📋 FanDuel Pick</div>
+          <div class="fd-pick-text">${fdPickText}</div>
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px">
-          ${oddsBlock}
-          <button class="btn-copy" data-pick="${escAttr(pickText)}" onclick="copyPick(this,this.dataset.pick)">Copiar</button>
+          ${fdOddsBlock}
+          <button class="btn-copy" data-pick="${escAttr(fdPickText)}" onclick="copyPick(this,this.dataset.pick)">Copiar</button>
         </div>
       </div>
       <div class="card-stats">
@@ -845,7 +850,7 @@ function renderEdgeCard(sig) {
         <div class="stat"><div class="stat-val">${ev}</div><div class="stat-lbl">EV%</div></div>
       </div>
       <div class="card-footer">
-        <span class="book-line">${fanduelLine(sig)}</span>
+        <span class="book-line">🏦 Mejor precio: ${sig.bookmaker||'--'} ${oddsStr}</span>
       </div>
     </div>`;
 }
@@ -856,21 +861,6 @@ function noSharpBadge(sig) {
   return sig.no_sharp_anchor
     ? `<div class="card-reason" style="color:var(--gold);background:var(--gold-dim)">⚠ Sin ancla sharp — cuota alta sin Pinnacle, el EV puede estar inflado.</div>`
     : '';
-}
-
-// Cuota límite: las cuotas pueden tener horas, así que el pick solo vale si la
-// casa todavía paga esto o más (EV = 0 en ese punto, ver min_playable_odds).
-function minOddsLine(sig) {
-  if (sig.min_odds == null || sig.color === 'red') return '';
-  if (!(sig.ev > 0)) {
-    return `<div class="card-reason">⚠ Sin ventaja a esta cuota (EV ${(sig.ev ?? 0).toFixed(1)}%). Tiene valor solo a <b>${fmtOdds(sig.min_odds)}</b> o mejor</div>`;
-  }
-  return `<div class="card-reason" style="color:var(--gold);background:var(--gold-dim)">Apuesta solo si la cuota es <b>${fmtOdds(sig.min_odds)}</b> o mejor</div>`;
-}
-function fanduelLine(sig) {
-  if (!sig.fanduel_available) return 'FanDuel: sin cuota';
-  const ev = sig.fanduel_ev;
-  return `FanDuel: ${fmtOdds(sig.fanduel_odds)}` + (ev != null ? ` (EV ${ev>0?'+':''}${ev.toFixed(1)}%)` : '');
 }
 
 // ── GRID ──────────────────────────────────────────────────
@@ -1113,7 +1103,7 @@ function renderHistoryNote(cfg) {
   if (cfg.backend && !cfg.persistent) parts.push('⚠ Guardado en SQLite local: en Render se borra en cada deploy. Configurá DATABASE_URL (Neon) para conservarlo.');
   parts.push(`Se guarda cada pick la primera vez que aparece, con la cuota y el EV de ese momento (0 créditos). Los resultados se califican con los marcadores de The Odds API: una consulta por liga cada ${cfg.scores_interval_h ?? 48} h (${cfg.scores_cost ?? 2} créditos), solo si hay picks pendientes y quedan al menos ${cfg.min_remaining ?? 100} créditos. Un pick que no se califica dentro de 3 días queda "Sin resultado".`);
   parts.push(`Ganancia y ROI a apuesta fija de $10 por pick. CLV: ${cfg.clv_enabled ? 'activado' : 'desactivado (CLV_ENABLED=false)'}.`);
-  document.getElementById('hist-note').innerHTML = [...parts, 'Las reglas de los picks cambiaron el 19/12/2026 (v8.9). Para medir las nuevas, filtra desde esa fecha.'].map(escHtml).join('<br>');
+  document.getElementById('hist-note').innerHTML = parts.map(escHtml).join('<br>');
 }
 
 function histStatTiles(s) {
