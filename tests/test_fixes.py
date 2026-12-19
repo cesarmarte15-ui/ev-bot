@@ -115,6 +115,37 @@ class PersistentOdds(unittest.TestCase):
             self.assertEqual(e.fetch_odds("x")[0], ["ok"])
 
 
+class Favorites(unittest.TestCase):
+    def test_todos_los_favoritos_del_rango_por_hora(self):
+        def s(p, t, m="ML", b=5):
+            return {"probability": p, "start_time": t, "short_market": m, "book_count": b, "color": "red"}
+        sigs = [s(69.9, "3"), s(55, "1"), s(70, "0"), s(54.9, "0"), s(60, "2"), s(60, "0", "SPR"), s(60, "0", b=2)]
+        self.assertEqual([x["probability"] for x in e.favorite_picks(sigs)], [55, 60, 69.9])
+
+    def test_historial_migra_y_no_mezcla_favoritos(self):
+        h = e.history
+        path = os.path.join(_tmp, "vieja.db")
+        old = [q.replace("        is_fav            INTEGER NOT NULL DEFAULT 0,\n", "") for q in h._SCHEMA]
+        self.assertNotIn("is_fav", "".join(old))
+        con = h.sqlite3.connect(path)
+        for q in old:
+            con.execute(q)
+        con.execute("INSERT INTO picks (id, created_at, pick_date, sport, sport_key, start_time, market, outcome, is_top)"
+                    " VALUES ('v', '', '2026-12-01', 'NHL', 'x', '2026-12-01', 'ML', 'A', 1)")
+        con.commit()
+        con.close()
+        sig = {"sport": "NHL", "event_id": "1", "start_time": "2030-01-01T00:00:00Z", "short_market": "ML",
+               "outcome": "B", "odds": -150, "color": "red"}
+        with mock.patch.object(h, "HISTORY_DB", path), mock.patch.object(h, "_schema_ready", False), \
+                mock.patch.object(h, "_seen_flags", {}):
+            self.assertEqual(h.record({"favorites": [sig]}, True, {"NHL": "x"}), 1)
+            self.assertEqual(h.record({"favorites": [sig]}, True, {"NHL": "x"}), 0)
+            todo, fav = h.query(), h.query(tier="fav")
+        self.assertEqual([r["id"] for r in todo["rows"]], ["v"])
+        self.assertEqual({t["tier"]: t["total"] for t in todo["by_tier"]}, {"top": 1, "fav": 1})
+        self.assertEqual([r["outcome"] for r in fav["rows"]], ["B"])
+
+
 class SpreadAnchor(unittest.TestCase):
     def test_spread_usa_pinnacle(self):
         soft = [("A", -110, -3.5), ("B", -110, 3.5)]

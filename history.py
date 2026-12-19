@@ -100,6 +100,7 @@ _SCHEMA = [
         is_top            INTEGER NOT NULL DEFAULT 0,
         is_eff            INTEGER NOT NULL DEFAULT 0,
         is_high           INTEGER NOT NULL DEFAULT 0,
+        is_fav            INTEGER NOT NULL DEFAULT 0,
         status            TEXT NOT NULL DEFAULT 'pending',
         home_score        DOUBLE PRECISION,
         away_score        DOUBLE PRECISION,
@@ -114,6 +115,15 @@ _SCHEMA = [
     "CREATE INDEX IF NOT EXISTS picks_date_idx ON picks (pick_date)",
     "CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)",
 ]
+
+
+def _migrate(db: "_DB") -> None:
+    """Agrega is_fav a las bases creadas antes de la pestaña Favoritos."""
+    if _PG:
+        db.exec("ALTER TABLE picks ADD COLUMN IF NOT EXISTS is_fav INTEGER NOT NULL DEFAULT 0")
+    elif "is_fav" not in {r["name"] for r in db.all("PRAGMA table_info(picks)")}:
+        db.exec("ALTER TABLE picks ADD COLUMN is_fav INTEGER NOT NULL DEFAULT 0")
+
 
 _db_lock = threading.Lock()
 _schema_ready = False
@@ -182,6 +192,7 @@ def _db() -> _DB:
                 with _DB() as db:
                     for stmt in _SCHEMA:
                         db.exec(stmt)
+                    _migrate(db)
                 _schema_ready = True
     return _DB()
 
@@ -273,7 +284,7 @@ def _num(v) -> Optional[float]:
 # ---------------------------------------------------------------------------
 # Flags ya escritos por pick (en memoria): evita reescribir la base en cada
 # carga del dashboard si nada cambió.
-_seen_flags: dict[str, tuple[int, int, int]] = {}
+_seen_flags: dict[str, tuple[int, ...]] = {}
 
 
 def pick_id(sport_key: str, sig: dict) -> str:
@@ -294,7 +305,7 @@ def _collect(dash: dict, include_top: bool, sport_keys: dict) -> dict[str, dict]
         pid = pick_id(sk, sig)
         row = rows.get(pid)
         if row is None:
-            row = rows[pid] = {"sig": sig, "sport_key": sk, "is_top": 0, "is_eff": 0, "is_high": 0}
+            row = rows[pid] = {"sig": sig, "sport_key": sk, "is_top": 0, "is_eff": 0, "is_high": 0, "is_fav": 0}
         row[flag] = 1
 
     if include_top:
@@ -307,6 +318,8 @@ def _collect(dash: dict, include_top: bool, sport_keys: dict) -> dict[str, dict]
         add(s, "is_eff")
     for s in dash.get("high_odds") or []:
         add(s, "is_high")
+    for s in dash.get("favorites") or []:
+        add(s, "is_fav")
     return rows
 
 
@@ -316,7 +329,7 @@ def record(dash: dict, include_top: bool, sport_keys: dict) -> int:
     rows = _collect(dash, include_top, sport_keys)
     todo = []
     for pid, r in rows.items():
-        flags = (r["is_top"], r["is_eff"], r["is_high"])
+        flags = (r["is_top"], r["is_eff"], r["is_high"], r["is_fav"])
         prev = _seen_flags.get(pid)
         if prev and all(p >= f for p, f in zip(prev, flags)):
             continue
@@ -326,7 +339,7 @@ def record(dash: dict, include_top: bool, sport_keys: dict) -> int:
 
     now = _iso(_now())
     params = []
-    for pid, r, (top, eff, high) in todo:
+    for pid, r, (top, eff, high, fav) in todo:
         s = r["sig"]
         params.append((
             pid, now, _local_date(s["start_time"]), s.get("sport"), r["sport_key"], s.get("event_id"),
@@ -335,7 +348,7 @@ def record(dash: dict, include_top: bool, sport_keys: dict) -> int:
             s.get("odds"), _num(s.get("decimal_odds")), s.get("bookmaker"),
             _num(s.get("probability")), _num(s.get("ev")), _num(s.get("edge")),
             s.get("color"), s.get("label"), s.get("fair_source"),
-            top, eff, high,
+            top, eff, high, fav,
         ))
     sql = f"""
         INSERT INTO picks (id, created_at, pick_date, sport, sport_key, event_id,
@@ -344,17 +357,18 @@ def record(dash: dict, include_top: bool, sport_keys: dict) -> int:
             odds, decimal_odds, bookmaker,
             probability, ev, edge,
             color, label, fair_source,
-            is_top, is_eff, is_high)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_top, is_eff, is_high, is_fav)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (id) DO UPDATE SET
             is_top  = {_GREATEST}(picks.is_top,  excluded.is_top),
             is_eff  = {_GREATEST}(picks.is_eff,  excluded.is_eff),
-            is_high = {_GREATEST}(picks.is_high, excluded.is_high)
+            is_high = {_GREATEST}(picks.is_high, excluded.is_high),
+            is_fav  = {_GREATEST}(picks.is_fav,  excluded.is_fav)
     """
     with _db() as db:
         db.many(sql, params)
     for pid, _r, flags in todo:
-        prev = _seen_flags.get(pid, (0, 0, 0))
+        prev = _seen_flags.get(pid, (0, 0, 0, 0))
         _seen_flags[pid] = tuple(max(p, f) for p, f in zip(prev, flags))
     return len(todo)
 
@@ -586,7 +600,7 @@ def process_dashboard(dash: dict, include_top: bool, sport_keys: dict,
     """Guarda/califica en un hilo aparte para no demorar la respuesta."""
     if not HISTORY_ENABLED:
         return
-    snap = {k: list(dash.get(k) or []) for k in ("top_plays", "efficiency_green", "efficiency_blue", "high_odds")}
+    snap = {k: list(dash.get(k) or []) for k in ("top_plays", "efficiency_green", "efficiency_blue", "high_odds", "favorites")}
     threading.Thread(
         target=_run, args=(snap, include_top, dict(sport_keys), fetch_scores, fetch_event_odds, remaining),
         daemon=True, name="history",
@@ -600,8 +614,10 @@ TIER_FILTERS = {
     "green": "is_eff = 1 AND color = 'green'",
     "blue":  "is_eff = 1 AND color = 'blue'",
     "high":  "is_high = 1",
+    "fav":   "is_fav = 1",
 }
-TIER_LABELS = {"top": "⭐ Mejores Jugadas", "green": "🔒 Sólido", "blue": "📌 Probable", "high": "💰 Cuotas Altas"}
+TIER_LABELS = {"top": "⭐ Mejores Jugadas", "green": "🔒 Sólido", "blue": "📌 Probable", "high": "💰 Cuotas Altas",
+               "fav": "✅ Favoritos"}
 
 
 def _summary(rows: list[dict]) -> dict:
@@ -647,6 +663,10 @@ def query(sport: Optional[str] = None, tier: Optional[str] = None,
                       for r in db.all("SELECT k, v FROM meta WHERE k LIKE ?", ("scores_last:%",))}
 
     by_tier = {k: _summary([r for r in rows if _in_tier(r, k)]) for k in TIER_FILTERS}
+    if tier != "fav":
+        # Favoritos es una estrategia aparte: sus picks exclusivos se ven en
+        # su fila de by_tier o con su filtro, sin mezclarse en los totales.
+        rows = [r for r in rows if r.get("is_top") or r.get("is_eff") or r.get("is_high")]
     by_sport: dict[str, list] = {}
     for r in rows:
         by_sport.setdefault(r["sport"], []).append(r)
@@ -670,6 +690,8 @@ def _in_tier(r: dict, tier: str) -> bool:
         return r.get("is_eff") == 1 and r.get("color") == "blue"
     if tier == "high":
         return r.get("is_high") == 1
+    if tier == "fav":
+        return r.get("is_fav") == 1
     return False
 
 

@@ -123,6 +123,12 @@ HIGH_ODDS_MIN_EDGE: float = float(os.getenv("HIGH_ODDS_MIN_EDGE", "1.0"))   # pu
 TOP_PLAYS_COUNT: int = int(os.getenv("TOP_PLAYS_COUNT", "5"))
 TOP_PLAYS_MAX_ODDS: int = int(os.getenv("TOP_PLAYS_MAX_ODDS", "500"))
 
+# Pestaña Favoritos: moneyline con probabilidad justa en [MIN, MAX). Medido
+# con marcadores reales (ago - dic 2026): 714 picks, 65% de acierto, ROI +4.9%
+# (+-5.7). Es independiente de SÓLIDO/PROBABLE: no mira EV ni validación.
+FAVORITES_MIN_PROB: float = float(os.getenv("FAVORITES_MIN_PROB", "55"))
+FAVORITES_MAX_PROB: float = float(os.getenv("FAVORITES_MAX_PROB", "70"))
+
 # Umbrales
 EFFICIENCY_MIN_PROB     = 60.0   # % mínimo para pick eficiente
 EFFICIENCY_MIN_VAL      = 63.0   # validación mínima
@@ -1366,6 +1372,17 @@ def top_plays(game_best: list, n: int = TOP_PLAYS_COUNT) -> list:
     )
     return [{**s, "top_rank": i + 1} for i, s in enumerate(ranked[:n])]
 
+def favorite_picks(signals: list) -> list:
+    """Todos los favoritos a ganar dentro del rango, sin tope de cantidad y
+    por hora de inicio. Es una vista: no cambia el color ni las otras listas."""
+    out = [
+        s for s in signals
+        if s.get("short_market") == "ML"
+        and FAVORITES_MIN_PROB <= (s.get("probability") or 0) < FAVORITES_MAX_PROB
+        and (s.get("book_count") or 0) >= EFFICIENCY_MIN_BOOKS
+    ]
+    return sorted(out, key=lambda s: (s.get("start_time") or "", s.get("game") or ""))
+
 def high_odds_picks(signals: list) -> list:
     """
     "Cuotas Altas": underdogs entre +HIGH_ODDS_MIN y +HIGH_ODDS_MAX con EV
@@ -1674,6 +1691,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
         # (underdogs +EV contra Pinnacle) — ver top_plays / high_odds_picks.
         "top_plays":  [],
         "high_odds":  [],
+        "favorites":  [],
         "high_odds_range": [HIGH_ODDS_MIN, HIGH_ODDS_MAX],
         "high_odds_min_edge": HIGH_ODDS_MIN_EDGE,
 
@@ -1816,6 +1834,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
 
     dash["top_plays"] = top_plays(game_best)
     dash["high_odds"] = high_odds_picks(all_signals)
+    dash["favorites"] = favorite_picks(all_signals)
 
     # Ticket Eficiencia: producto curado (requiere green/blue), queda
     # deshabilitado en la UI (display:none) pero se mantiene funcional.

@@ -270,6 +270,7 @@
 
 <div class="tabs">
   <button class="tab active" onclick="showTab('top')" id="tab-top">⭐ Mejores Jugadas</button>
+  <button class="tab" onclick="showTab('fav')"       id="tab-fav">✅ Favoritos</button>
   <button class="tab" onclick="showTab('todos')"     id="tab-todos">📋 Todos los Juegos</button>
   <button class="tab" onclick="showTab('edge')"      id="tab-edge">🎯 Apuestas Edge</button>
   <button class="tab" onclick="showTab('ev')"        id="tab-ev">📊 Apuestas EV</button>
@@ -296,6 +297,16 @@
     </div>
     <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Las 5 mejores del día, un pick por partido, con su etiqueta de calidad. Primero SÓLIDO, después PROBABLE; si no alcanzan, se completa con EVITAR (marcadas como no jugables). Nunca cuotas mayores a +500: los underdogs con valor están en Cuotas Altas.</p>
     <div class="cards-grid" id="top-grid"></div>
+  </div>
+
+  <!-- FAVORITOS -->
+  <div class="tab-content" id="content-fav">
+    <div class="section-header">
+      <span class="section-title">✅ Favoritos del día</span>
+      <span class="section-count" id="fav-count">0</span>
+    </div>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Todos los favoritos a ganar con 55-70% de probabilidad, por hora. En 714 partidos reales de agosto a diciembre de 2026 acertó el 65% y ganó 4.9%, con un margen de ±5.7: todavía no es una ganancia segura. Sus resultados se siguen en el Historial.</p>
+    <div class="cards-grid" id="fav-grid"></div>
   </div>
 
   <!-- TODOS LOS JUEGOS -->
@@ -400,6 +411,7 @@
         <option value="green">🔒 Sólido</option>
         <option value="blue">📌 Probable</option>
         <option value="high">💰 Cuotas Altas</option>
+        <option value="fav">✅ Favoritos</option>
       </select>
       <input type="date" id="hist-from" title="Desde">
       <input type="date" id="hist-to" title="Hasta">
@@ -526,7 +538,7 @@ function setStatus(state, data) {
 }
 
 function showLoading() {
-  ['top-grid','high-grid','schedule-list','edge-list','ev-summary','efficiency-green-grid','efficiency-blue-grid',
+  ['top-grid','fav-grid','high-grid','schedule-list','edge-list','ev-summary','efficiency-green-grid','efficiency-blue-grid',
    'avoid-grid','parlays-container','parlays-mltotal-container','tickets-container','debug-container'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.innerHTML = `<div class="loading-overlay"><div class="loading-spinner"></div> Cargando...</div>`;
@@ -539,6 +551,7 @@ function renderAll(data) {
   if (gw) gw.innerHTML = warningsBanner(data.warnings);
   renderCacheInfo(data);
   renderTopPlays(data);
+  renderFavorites(data);
   renderSchedule(data);
   renderEdge(data);
   renderEv(data);
@@ -632,6 +645,18 @@ function renderTopPlays(data) {
   el.innerHTML = picks.length
     ? picks.map(renderCard).join('')
     : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">No hay juegos por empezar hoy en ninguna liga.</div></div>`;
+}
+
+// ── FAVORITOS ─────────────────────────────────────────────
+function renderFavorites(data) {
+  const picks = data.favorites || [];
+  document.getElementById('fav-count').textContent = picks.length;
+  document.getElementById('fav-grid').innerHTML = picks.length
+    ? picks.map(s => {
+        const time = s.start_time ? new Date(s.start_time).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}) : '';
+        return renderEdgeCard({ ...s, game: time ? `🕐 ${time} · ${s.game||''}` : s.game });
+      }).join('')
+    : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">No hay favoritos de 55-70% por jugarse hoy.</div></div>`;
 }
 
 // ── CUOTAS ALTAS ──────────────────────────────────────────
@@ -1159,6 +1184,7 @@ function renderHistory(data) {
       r.is_eff && r.color === 'green' ? '<span class="tier-tag green">🔒 Sólido</span>' : '',
       r.is_eff && r.color === 'blue' ? '<span class="tier-tag blue">📌 Probable</span>' : '',
       r.is_high ? '<span class="tier-tag high">💰 Cuota alta</span>' : '',
+      r.is_fav ? '<span class="tier-tag green">✅ Favorito</span>' : '',
     ].join('');
     const score = (r.home_score != null && r.away_score != null)
       ? `${escHtml(r.away_team)} ${r.away_score} – ${r.home_score} ${escHtml(r.home_team)}` : '';
