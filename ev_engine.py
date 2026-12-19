@@ -151,12 +151,13 @@ EFFICIENCY_MIN_EDGE_BLUE  = -1.5   # piso de edge para PROBABLE
 # de underdog con EV positivo llegaron siquiera a PROBABLE. edge/prob/val
 # se mantienen como compuertas adicionales (corroboracion cruzada, calidad
 # de precio), pero ya no alcanzan por si solas para pisar el EV real.
-EFFICIENCY_MIN_EV_GREEN = 1.0    # SÓLIDO
-EFFICIENCY_MIN_EV_BLUE  = 0.5    # PROBABLE y CUOTA ALTA
-# v8.9: nunca se recomienda EV negativo. Medido con marcadores reales (1453
-# partidos, 26 ago - 18 dic 2026): las 13102 señales con EV < 0 rindieron
-# -3.4% (+-1), o sea que el EV negativo se cumple. Lo que sigue describe el
-# piso anterior (-1.0), que se deja como historia.
+EFFICIENCY_MIN_EV_GREEN = 0.5    # SÓLIDO: siempre EV positivo (ver histéresis)
+EFFICIENCY_MIN_EV_BLUE  = float(os.getenv("PROBABLE_MIN_EV", "-2.0"))   # PROBABLE
+# v8.9: PROBABLE llega a -2% por decisión del usuario, para ver más picks; la
+# tarjeta avisa cuando el EV es negativo. Medido con marcadores reales (1453
+# partidos, ago - dic 2026): las 13102 señales con EV < 0 rindieron -3.4%
+# (+-1), o sea que el EV negativo se cumple. Lo que sigue describe el piso
+# anterior (-1.0), que se deja como historia.
 # Ampliado de -0.5 a -1.0 (ver PROBATE_FALLBACK_* abajo): objetivo es
 # mostrar mas picks reales basados en EV sin bajar el piso de SOLIDO.
 # Simulado contra 33 capturas reales de produccion (13 ago - 4 sep 2026,
@@ -790,12 +791,13 @@ def _line_key(o: dict, ref_name: str):
         return -point
     return point
 
+UNDERDOG_PROB = 0.40
+
 def conservative_devig(implied: list[float]) -> list[float]:
-    """Probabilidad justa de cada punta, tomando la MENOR entre dos métodos de
-    quitar el vig: proporcional y potencia (q^k con suma 1). El proporcional
-    sobrestima a los underdogs y fabrica EV positivo en cuotas altas; la
-    potencia hace lo contrario con el favorito. Con el mínimo, un EV positivo
-    tiene que serlo con los dos. Las puntas pueden sumar algo menos de 1."""
+    """Probabilidad justa de cada punta. De-vig proporcional, salvo en
+    underdogs (menos de UNDERDOG_PROB): ahí sobrestima y fabrica EV positivo,
+    así que se toma el menor entre proporcional y potencia (q^k con suma 1).
+    Las puntas pueden sumar algo menos de 1."""
     total = sum(implied)
     prop = [q / total for q in implied]
     if total <= 1:
@@ -807,7 +809,7 @@ def conservative_devig(implied: list[float]) -> list[float]:
             lo = k
         else:
             hi = k
-    return [min(p, q ** hi) for p, q in zip(prop, implied)]
+    return [min(p, q ** hi) if p < UNDERDOG_PROB else p for p, q in zip(prop, implied)]
 
 def sharp_or_consensus_fair(outcomes: list) -> tuple[dict, dict, dict]:
     """
@@ -1116,14 +1118,15 @@ def classify_efficiency(prob, val, ev, edge, odds, books=None, pick_id: Optional
         _remember_tier(pick_id, "blue")
         return "blue", "📌 PROBABLE", "Probabilidad moderada con EV real dentro del piso — mayor riesgo que el gate normal.", "0.1u-0.25u"
 
-    # EV positivo por debajo del piso de probabilidad. Las cuotas parejas
-    # (menos de +HIGH_ODDS_MIN, casi todos los spreads y totales) son
-    # PROBABLE; los underdogs de cuota alta tienen etiqueta propia y solo se
-    # muestran en Cuotas Altas, para que no llenen PROBABLE.
-    if ev >= EFFICIENCY_MIN_EV_BLUE and quality_ok:
-        if prob >= PROBABLE_FALLBACK_MIN_PROB or (odds is not None and odds < HIGH_ODDS_MIN):
-            _remember_tier(pick_id, "blue")
-            return "blue", "📌 PROBABLE", f"Cuota pareja con EV positivo ({ev:.1f}%).", "0.1u"
+    # Por debajo del piso de probabilidad: las cuotas parejas (menos de
+    # +HIGH_ODDS_MIN, casi todos los spreads y totales) son PROBABLE con el
+    # mismo piso de EV; los underdogs de cuota alta exigen EV positivo, tienen
+    # etiqueta propia y solo se muestran en Cuotas Altas.
+    if ev >= EFFICIENCY_MIN_EV_BLUE and quality_ok and (
+            prob >= PROBABLE_FALLBACK_MIN_PROB or (odds is not None and odds < HIGH_ODDS_MIN)):
+        _remember_tier(pick_id, "blue")
+        return "blue", "📌 PROBABLE", f"Cuota pareja, EV {ev:+.1f}%.", "0.1u"
+    if ev > 0 and quality_ok:
         _remember_tier(pick_id, "gold")
         return "gold", "💰 CUOTA ALTA", f"Underdog con EV positivo ({ev:.1f}%) y probabilidad {prob:.1f}% — solo para Cuotas Altas.", "0.1u"
 
@@ -1386,7 +1389,7 @@ def top_plays(game_best: list, n: int = TOP_PLAYS_COUNT) -> list:
     pick por partido (game_best ya viene de best_signal_for_game). Orden:
     jerarquía de color (SÓLIDO > PROBABLE) y dentro de cada una
     ranking_edge — el mismo criterio que elige el pick de cada partido.
-    Si ningún partido tiene valor queda vacía: no se rellena con EVITAR.
+    Si no hay ninguno queda vacía: no se rellena con EVITAR.
     No reclasifica nada: color/label son los de classify_efficiency.
     """
     # Nunca cuotas mayores a TOP_PLAYS_MAX_ODDS (+500) ni cuotas altas sin
@@ -1872,7 +1875,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     # cuando hay Spread/Total disponibles.
     # Solo patas con valor comprobado contra Pinnacle: en un parlay el vig de
     # cada pata se multiplica, y una sin ventaja arruina las demás.
-    _valued = [s for s in all_signals if s.get("color") in ("green", "blue", "gold")]
+    _valued = [s for s in all_signals if s.get("color") in ("green", "blue", "gold") and (s.get("ev") or 0) > 0]
     _parlay_pool = sorted(_valued, key=sorter_kelly, reverse=True)
     dash["ticket_3"]  = build_ticket("🎯 Parlay Mixto — 3 Legs",  _parlay_pool, 3,  ticket_ok_market, "yellow", "Bajo",  "3 mejores picks del día por Score Kelly (ML/Spread/Total).", max_per_market=_market_cap(3))
     dash["ticket_6"]  = build_ticket("🔥 Parlay Mixto — 6 Legs",  _parlay_pool, 6,  ticket_ok_market, "yellow", "Medio", "6 mejores picks del día por Score Kelly (ML/Spread/Total).", max_per_market=_market_cap(6))

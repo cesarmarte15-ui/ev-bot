@@ -294,7 +294,7 @@
       <span class="section-title" id="top-title">⭐ Mejores Jugadas del Día — todas las ligas</span>
       <span class="section-count" id="top-count">0</span>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Solo picks con EV positivo comprobado contra Pinnacle, un pick por partido (máximo 5). Si hoy no hay ninguno, la lista queda vacía: no apostar también es una decisión.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Los mejores picks según el precio de Pinnacle, uno por partido (máximo 5). Primero los de mejor valor. Los marcados con ⚠ tienen EV negativo: a esa cuota se pierde dinero a la larga.</p>
     <div class="cards-grid" id="top-grid"></div>
   </div>
 
@@ -326,14 +326,14 @@
       <span class="section-title">🔒 Sólido</span>
       <span class="section-count" id="eff-green-count">0</span>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Todas las ligas — Favoritos con ≥60% de probabilidad y EV de al menos 1% contra Pinnacle.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">Todas las ligas — Favoritos con ≥60% de probabilidad y EV positivo contra Pinnacle.</p>
     <div class="cards-grid" id="efficiency-green-grid"></div>
 
     <div class="section-header" style="margin-top:36px">
       <span class="section-title">📌 Probable</span>
       <span class="section-count" id="eff-blue-count">0</span>
     </div>
-    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">EV de al menos 0.5% contra Pinnacle. Incluye cuotas parejas (menos de +150), como spreads y totales.</p>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px">EV de -2% o mejor contra Pinnacle. Incluye cuotas parejas (menos de +150), como spreads y totales. Los de EV negativo llevan ⚠.</p>
     <div class="cards-grid" id="efficiency-blue-grid"></div>
 
     <div class="section-header" style="margin-top:36px">
@@ -631,7 +631,7 @@ function renderTopPlays(data) {
   if (ct) ct.textContent = picks.length;
   el.innerHTML = picks.length
     ? picks.map(renderCard).join('')
-    : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">${(data.all_games||[]).length ? `Hoy ningún partido tiene valor comprobado (${data.all_games.length} revisados). Lo mejor es no apostar.` : 'No hay juegos por empezar hoy.'}</div></div>`;
+    : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">${(data.all_games||[]).length ? `Hoy no hay picks que cumplan las reglas (${data.all_games.length} partidos revisados). Lo mejor es no apostar.` : 'No hay juegos por empezar hoy.'}</div></div>`;
 }
 
 // ── CUOTAS ALTAS ──────────────────────────────────────────
@@ -828,7 +828,7 @@ function renderEdgeCard(sig) {
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''}</div>
       ${noSharpBadge(sig)}
-      ${minOddsLine(sig)}
+      ${sig.ev > 0 ? minOddsLine(sig) : ''}
       <div class="fd-pick">
         <div>
           <div class="fd-pick-label">🏦 ${sig.bookmaker||'--'}</div>
@@ -861,7 +861,10 @@ function noSharpBadge(sig) {
 // Cuota límite: las cuotas pueden tener horas, así que el pick solo vale si la
 // casa todavía paga esto o más (EV = 0 en ese punto, ver min_playable_odds).
 function minOddsLine(sig) {
-  if (sig.min_odds == null || !(sig.ev > 0)) return '';
+  if (sig.min_odds == null || sig.color === 'red') return '';
+  if (!(sig.ev > 0)) {
+    return `<div class="card-reason">⚠ Sin ventaja a esta cuota (EV ${(sig.ev ?? 0).toFixed(1)}%). Tiene valor solo a <b>${fmtOdds(sig.min_odds)}</b> o mejor</div>`;
+  }
   return `<div class="card-reason" style="color:var(--gold);background:var(--gold-dim)">Apuesta solo si la cuota es <b>${fmtOdds(sig.min_odds)}</b> o mejor</div>`;
 }
 function fanduelLine(sig) {

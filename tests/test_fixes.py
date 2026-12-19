@@ -121,11 +121,15 @@ class ReliablePicks(unittest.TestCase):
     def color(self, **kw):
         return e.classify_efficiency(**{**self.OK, **kw})[0]
 
-    def test_nunca_recomienda_ev_negativo_ni_con_histeresis(self):
+    def test_probable_llega_a_menos_2_y_solido_nunca_es_negativo(self):
         self.assertEqual(self.color(pick_id="p"), "green")
-        for ev in (-0.1, -0.5, 0.0):
-            self.assertEqual(self.color(ev=ev, edge=-0.1, pick_id="p"), "red")
-            self.assertEqual(self.color(ev=ev, edge=-0.1), "red")
+        self.assertEqual(self.color(ev=-0.1, edge=-0.1, pick_id="p"), "blue")
+        for prob, val, odds in ((62, 70, -150), (51, 53, -108)):
+            self.assertEqual(self.color(prob=prob, val=val, odds=odds, ev=-2.0, edge=-1.2), "blue")
+            self.assertEqual(self.color(prob=prob, val=val, odds=odds, ev=-2.1, edge=-1.2), "red")
+
+    def test_cuota_alta_sigue_exigiendo_ev_positivo(self):
+        self.assertEqual(self.color(prob=30, val=35, odds=230, ev=-0.5, edge=-0.2), "red")
 
     def test_exige_pinnacle(self):
         self.assertEqual(self.color(anchored=False), "red")
