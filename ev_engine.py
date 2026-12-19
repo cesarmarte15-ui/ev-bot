@@ -230,9 +230,18 @@ def _cache_get_stale(key: str) -> Optional[list]:
         entry = _cache.get(key)
         return None if entry is None else entry[1]
 
-def _cache_set(key: str, data: list) -> None:
+def _cache_set(key: str, data: list, ts: Optional[float] = None) -> None:
     with _cache_lock:
-        _cache[key] = (time.time(), data)
+        _cache[key] = (time.time() if ts is None else ts, data)
+
+def _cache_from_other_day(key: str) -> bool:
+    """True si la entrada se guardó otro día local: con ONLY_TODAY esas
+    cuotas son de los partidos de ayer, aunque el TTL no haya vencido."""
+    age = _cache_age(key)
+    if age is None or not ONLY_TODAY:
+        return False
+    saved = datetime.now(timezone.utc) - timedelta(seconds=age)
+    return saved.astimezone(ZoneInfo(LOCAL_TZ)).date() != _local_today()
 
 # ---------------------------------------------------------------------------
 # Histéresis de tier SÓLIDO (ver classify_efficiency) — último tier
@@ -545,7 +554,7 @@ def fetch_active_sport_keys() -> Optional[set]:
 def fetch_upcoming_events(sport_key: str) -> Optional[list]:
     """Partidos de hoy que todavía no empezaron, según GET /events (no
     cuesta créditos). None si la llamada falla."""
-    ck = f"__events__:{sport_key}"
+    ck = f"__events__:{sport_key}:{_local_today()}"
     cached = _cache_get(ck, EVENTS_TTL)
     if cached:
         events = cached[0]
@@ -573,14 +582,21 @@ def fetch_odds(sport_key: str, force_refresh: bool = False) -> tuple[list, bool,
     - Si el cupo diario está agotado (budget_allows) sirve la última copia
       aunque esté vencida (stale=True); si no hay ninguna, BudgetExceeded.
     - El lock evita que dos cargas simultáneas paguen la misma liga dos veces.
+    - Sin copia en memoria (reinicio de Render) se recupera la de la base,
+      con su hora original, y valen las mismas reglas de antigüedad.
     """
     cache_key = f"{sport_key}{ODDS_CACHE_SUFFIX}"
     with _fetch_lock:
+        if _cache_age(cache_key) is None:
+            saved = history.load_odds(sport_key)
+            if saved:
+                _cache_set(cache_key, saved[1], ts=saved[0])
+        other_day = _cache_from_other_day(cache_key)
         if force_refresh:
             age = _cache_age(cache_key)
             if age is not None and age < MIN_FORCE_REFRESH_MIN * 60:
                 force_refresh = False
-        if not force_refresh:
+        if not force_refresh and not other_day:
             cached = _cache_get(cache_key)
             if cached:
                 data, remaining = cached
@@ -608,7 +624,9 @@ def fetch_odds(sport_key: str, force_refresh: bool = False) -> tuple[list, bool,
             params["regions"] = REGIONS
         logger.info("Fetching odds para %s (costo estimado %d)", sport_key, cost)
         data = _api_get(f"/sports/{sport_key}/odds/", params, counts_spend=True)
-        _cache_set(cache_key, data)
+        now = time.time()
+        _cache_set(cache_key, data, ts=now)
+        history.save_odds(sport_key, now, data)
         return data, False, CACHE_TTL, False
 
 # ---------------------------------------------------------------------------

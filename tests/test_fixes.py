@@ -11,7 +11,7 @@ from unittest import mock
 KEY = "FAKEKEY1234567890"
 _tmp = tempfile.mkdtemp()
 os.environ.update(ODDS_API_KEY=KEY, HISTORY_ENABLED="0", ONLY_TODAY="0", DATABASE_URL="",
-                  USAGE_FILE=os.path.join(_tmp, "usage.json"))
+                  USAGE_FILE=os.path.join(_tmp, "usage.json"), HISTORY_DB=os.path.join(_tmp, "h.db"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import requests  # noqa: E402
@@ -75,6 +75,44 @@ class CreditSpend(unittest.TestCase):
 
     def test_get_no_limpia(self):
         self.assertEqual(web.app.test_client().get("/api/clear-cache").status_code, 405)
+
+
+class PersistentOdds(unittest.TestCase):
+    def setUp(self):
+        e._cache.clear()
+        p = mock.patch.object(e.history, "HISTORY_ENABLED", True)
+        p.start()
+        self.addCleanup(p.stop)
+        with e.history._db() as db:
+            db.exec("DELETE FROM meta")
+
+    def test_un_reinicio_no_vuelve_a_cobrar(self):
+        with mock.patch.object(e, "_api_get", return_value=[{"id": "ñ"}]) as api:
+            e.fetch_odds("x")
+            e._cache.clear()  # reinicio
+            data, from_cache, _, _ = e.fetch_odds("x")
+            self.assertEqual((data, from_cache), ([{"id": "ñ"}], True))
+            e._cache.clear()
+            e.fetch_odds("x", force_refresh=True)  # recién pedidas: tampoco
+            self.assertEqual(api.call_count, 1)
+
+    def test_la_copia_conserva_su_hora_y_vence(self):
+        e.history.save_odds("x", e.time.time() - e.CACHE_TTL - 1, ["vieja"])
+        with mock.patch.object(e, "_api_get", return_value=["nueva"]) as api:
+            self.assertEqual(e.fetch_odds("x")[0], ["nueva"])
+            self.assertEqual(api.call_count, 1)
+
+    def test_cuotas_de_ayer_no_tapan_las_de_hoy(self):
+        e._cache_set("x:odds", ["ayer"])
+        manana = e._local_today() + timedelta(days=1)
+        with mock.patch.object(e, "ONLY_TODAY", True), mock.patch.object(e, "_local_today", return_value=manana), \
+                mock.patch.object(e, "_api_get", return_value=["hoy"]):
+            self.assertEqual(e.fetch_odds("x")[0], ["hoy"])
+
+    def test_base_caida_no_rompe(self):
+        with mock.patch.object(e.history, "_db", side_effect=RuntimeError("caida")), \
+                mock.patch.object(e, "_api_get", return_value=["ok"]), self.assertLogs("history"):
+            self.assertEqual(e.fetch_odds("x")[0], ["ok"])
 
 
 class SpreadAnchor(unittest.TestCase):

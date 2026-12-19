@@ -24,6 +24,7 @@ Nada de esto puede romper el dashboard: todo corre en un hilo aparte y los
 errores solo se loguean.
 """
 
+import json
 import os
 import sqlite3
 import logging
@@ -192,6 +193,35 @@ def _meta_get(db: _DB, k: str) -> Optional[str]:
 
 def _meta_set(db: _DB, k: str, v: str) -> None:
     db.exec("INSERT INTO meta (k, v) VALUES (?, ?) ON CONFLICT (k) DO UPDATE SET v = excluded.v", (k, v))
+
+
+# ---------------------------------------------------------------------------
+# Cuotas guardadas: sobreviven a los reinicios de Render, donde la caché en
+# memoria de ev_engine se pierde y volver a pedirlas cuesta créditos.
+# ---------------------------------------------------------------------------
+def save_odds(sport_key: str, ts: float, data: list) -> None:
+    if not HISTORY_ENABLED:
+        return
+    try:
+        with _db() as db:
+            _meta_set(db, f"odds:{sport_key}", json.dumps({"ts": ts, "data": data}))
+    except Exception as e:
+        logger.warning("No se pudieron guardar las cuotas de %s: %s", sport_key, e)
+
+
+def load_odds(sport_key: str) -> Optional[tuple[float, list]]:
+    if not HISTORY_ENABLED:
+        return None
+    try:
+        with _db() as db:
+            raw = _meta_get(db, f"odds:{sport_key}")
+        if not raw:
+            return None
+        saved = json.loads(raw)
+        return float(saved["ts"]), list(saved["data"])
+    except Exception as e:
+        logger.warning("No se pudieron leer las cuotas guardadas de %s: %s", sport_key, e)
+        return None
 
 # ---------------------------------------------------------------------------
 # Utilidades
