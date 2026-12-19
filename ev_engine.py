@@ -193,12 +193,18 @@ VAL_CLAMP   = (1.0, 95.0)
 # ---------------------------------------------------------------------------
 # Caché thread-safe
 # ---------------------------------------------------------------------------
+ODDS_CACHE_SUFFIX = ":odds"
 _cache: dict[str, tuple[float, list]] = {}
 _cache_lock = threading.Lock()
 
 def clear_cache() -> None:
+    """Borra solo lo que es gratis volver a pedir (/sports y /events). Las
+    cuotas cuestan créditos y /api/clear-cache es público: si se borraran,
+    fetch_odds no sabría su antigüedad y MIN_FORCE_REFRESH_MIN no frenaría
+    nada. Para renovarlas está force_refresh, que sí respeta ese mínimo."""
     with _cache_lock:
-        _cache.clear()
+        for k in [k for k in _cache if not k.endswith(ODDS_CACHE_SUFFIX)]:
+            del _cache[k]
 
 def _cache_get(key: str, ttl: Optional[int] = None) -> Optional[tuple[list, int]]:
     ttl = CACHE_TTL if ttl is None else ttl
@@ -491,14 +497,19 @@ class BudgetExceeded(RuntimeError):
 def _api_get(path: str, params: dict, counts_spend: bool = False):
     if not API_KEY or API_KEY == "pon_tu_api_key_aqui":
         raise RuntimeError("Falta ODDS_API_KEY en Render Environment")
-    r = requests.get(f"{API_BASE}{path}", params={"apiKey": API_KEY, **params}, timeout=30)
+    try:
+        r = requests.get(f"{API_BASE}{path}", params={"apiKey": API_KEY, **params}, timeout=30)
+    except requests.RequestException as e:
+        # El texto de estas excepciones incluye la URL con apiKey, y termina en
+        # la web (warnings) y en los logs. 'from None' la saca del traceback.
+        raise RuntimeError(f"Sin conexión con The Odds API ({type(e).__name__}) en {path}") from None
     _record_usage(r, counts_spend)
     if r.status_code != 200:
         try:
             detail = r.json()
         except Exception:
             detail = r.text
-        raise RuntimeError(f"The Odds API error {r.status_code}: {detail}")
+        raise RuntimeError(f"The Odds API error {r.status_code}: {detail}".replace(API_KEY, "***"))
     return r.json()
 
 def _iso_z(dt: datetime) -> str:
@@ -563,7 +574,7 @@ def fetch_odds(sport_key: str, force_refresh: bool = False) -> tuple[list, bool,
       aunque esté vencida (stale=True); si no hay ninguna, BudgetExceeded.
     - El lock evita que dos cargas simultáneas paguen la misma liga dos veces.
     """
-    cache_key = f"{sport_key}:odds"
+    cache_key = f"{sport_key}{ODDS_CACHE_SUFFIX}"
     with _fetch_lock:
         if force_refresh:
             age = _cache_age(cache_key)
@@ -747,6 +758,16 @@ def no_vig_h2h_probabilities(outcomes: list) -> tuple[dict, dict]:
 # un mercado no lo cotiza, el ancla es LowVig.ag, y si tampoco, consenso.
 SHARP_BOOKS_PRIORITY = ["Pinnacle", "LowVig.ag"]
 
+def _line_key(o: dict, ref_name: str):
+    """Clave que comparten las puntas de una misma línea. En spreads los dos
+    lados tienen el punto con signo opuesto (-3.5 / +3.5), así que se expresa
+    siempre desde el lado de ref_name; en h2h/totals el punto ya coincide.
+    No se usa abs(point): juntaría A -3.5/B +3.5 con A +3.5/B -3.5."""
+    point = o.get("point")
+    if o.get("market") == "spreads" and point is not None and o.get("name") != ref_name:
+        return -point
+    return point
+
 def sharp_or_consensus_fair(outcomes: list) -> tuple[dict, dict, dict]:
     """
     Fair price anclado a una casa sharp cuando esta disponible, en vez del
@@ -778,6 +799,7 @@ def sharp_or_consensus_fair(outcomes: list) -> tuple[dict, dict, dict]:
         if not rows:
             continue
         groups: dict = {}
+        ref_name = min((o.get("name") or "" for o in rows), default="")
         for o in rows:
             name  = o.get("name")
             point = o.get("point")
@@ -786,14 +808,14 @@ def sharp_or_consensus_fair(outcomes: list) -> tuple[dict, dict, dict]:
                 continue
             imp = implied_probability_american(price)
             if imp is not None:
-                groups.setdefault(point, []).append((name, imp))
-        for point, items in groups.items():
+                groups.setdefault(_line_key(o, ref_name), []).append((name, point, imp))
+        for items in groups.values():
             if len(items) < 2:
                 continue
-            total = sum(p for _, p in items)
+            total = sum(p for _, _, p in items)
             if total <= 0:
                 continue
-            for name, p in items:
+            for name, point, p in items:
                 key = (name, point)
                 if source.get(key, "consensus") != "consensus":
                     continue  # ya anclado por una casa sharp de mayor prioridad
@@ -1385,11 +1407,29 @@ def game_prediction_full(game: dict, sport: str) -> dict:
 # ---------------------------------------------------------------------------
 # Tickets
 # ---------------------------------------------------------------------------
+def game_key(sig: dict):
+    """Identidad del partido. El nombre solo no alcanza: en una doble
+    cartelera los mismos equipos juegan dos veces el mismo día."""
+    return sig.get("event_id") or (sig.get("game"), sig.get("start_time"))
+
+def label_doubleheaders(all_games: list) -> None:
+    """Agrega la hora local al nombre cuando los mismos equipos juegan más de
+    una vez, para poder distinguir los partidos en tarjetas y parlays."""
+    repeated = Counter((g["sport"], g["game"]) for g in all_games)
+    for g in all_games:
+        if repeated[(g["sport"], g["game"])] < 2:
+            continue
+        try:
+            dt = datetime.fromisoformat(g["start_time"].replace("Z", "+00:00"))
+        except (AttributeError, ValueError):
+            continue
+        g["game"] += f" ({dt.astimezone(ZoneInfo(LOCAL_TZ)):%H:%M})"
+
 def dedupe(items: list) -> list:
     seen: set = set()
     out = []
     for x in items:
-        k = (x.get("game"), x.get("selection"), x.get("short_market"))
+        k = (game_key(x), x.get("selection"), x.get("short_market"))
         if k not in seen:
             seen.add(k)
             out.append(x)
@@ -1424,12 +1464,12 @@ def _market_cap(count: int) -> int:
 def build_ticket(name: str, pool: list, count: int, ok_fn, color: str, risk: str, reason: str,
                   max_per_market: Optional[int] = None, max_legs_per_game: int = 1) -> Optional[dict]:
     picks = []
-    game_leg_counts: dict[str, int] = {}
+    game_leg_counts: dict = {}
     game_market_seen: set = set()
     market_counts: dict[str, int] = {}
 
     def admissible(s):
-        game = s.get("game")
+        game = game_key(s)
         if game_leg_counts.get(game, 0) >= max_legs_per_game:
             return False
         if (game, s.get("market")) in game_market_seen:
@@ -1438,7 +1478,7 @@ def build_ticket(name: str, pool: list, count: int, ok_fn, color: str, risk: str
 
     def take(s):
         picks.append(s)
-        game = s.get("game")
+        game = game_key(s)
         game_leg_counts[game] = game_leg_counts.get(game, 0) + 1
         game_market_seen.add((game, s.get("market")))
         m = s.get("market")
@@ -1513,7 +1553,7 @@ def group_picks_by_game(picks: list) -> list:
     el orden de visualización, no descarta ni recalcula nada."""
     groups: dict = {}
     for p in picks:
-        groups.setdefault(p.get("game"), []).append(p)
+        groups.setdefault(game_key(p), []).append(p)
     ordered_games = sorted(
         groups.keys(),
         key=lambda g: max((x.get("kelly_score") or 0.0) for x in groups[g]),
@@ -1535,9 +1575,9 @@ def build_mltotal_ticket(name: str, pool: list, games_target: int, color: str, r
     del ticket es normalmente 2x games_target (menos si a algún partido
     elegido le falta uno de los dos mercados hoy).
     """
-    games: dict[str, list] = {}
+    games: dict = {}
     for s in pool:
-        games.setdefault(s.get("game"), []).append(s)
+        games.setdefault(game_key(s), []).append(s)
 
     def best_per_market(sigs: list) -> list:
         by_market: dict = {}
@@ -1728,6 +1768,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     # Todas las señales del día en un solo pool — base de Apuestas Edge/EV y
     # Parlays. No se colapsa a "1 mejor pick por juego": cada mercado de
     # cada partido aparece con su color real.
+    label_doubleheaders(dash["all_games"])
     all_signals = []
     for full in dash["all_games"]:
         for mkey in ("ml", "spread", "total"):
@@ -1747,7 +1788,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     # Edge" siguen usando all_signals/all_games sin agrupar, tal como antes.
     signals_by_game: dict = {}
     for s in all_signals:
-        signals_by_game.setdefault(s.get("game"), []).append(s)
+        signals_by_game.setdefault(game_key(s), []).append(s)
     game_best = [best_signal_for_game(sigs) for sigs in signals_by_game.values()]
     game_best = [s for s in game_best if s]
 

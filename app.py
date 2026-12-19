@@ -103,8 +103,9 @@ def api_usage():
     """Créditos de The Odds API (último valor visto en los headers)."""
     return jsonify({"ok": True, **usage_status()})
 
-@app.route("/api/clear-cache")
+@app.route("/api/clear-cache", methods=["POST"])
 def api_clear_cache():
+    # POST: que un rastreador o una vista previa del enlace no lo dispare.
     clear_cache()
     return jsonify({"ok": True, "message": "Cache limpiado"})
 

@@ -973,8 +973,9 @@ function renderTicketCard(t, extraClass) {
     const groups = [];
     for (const p of tPicks) {
       const last = groups[groups.length - 1];
-      if (last && last.game === p.game) last.items.push(p);
-      else groups.push({ game: p.game, items: [p] });
+      const key = p.event_id || p.game;
+      if (last && last.key === key) last.items.push(p);
+      else groups.push({ key, items: [p] });
     }
     picks = groups.map(g => `<div class="ticket-game-group">${g.items.map(renderTicketPick).join('')}</div>`).join('');
   } else {
@@ -1186,7 +1187,7 @@ function renderHistory(data) {
 }
 
 async function clearCache() {
-  await fetch('/api/clear-cache');
+  await fetch('/api/clear-cache', { method: 'POST' });
   loadData(true);
 }
 
