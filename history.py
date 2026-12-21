@@ -16,7 +16,11 @@ Créditos (la cuenta puede tener solo 500/mes):
     por liga cada SCORES_INTERVAL_H (48 h), solo ligas con picks pendientes
     cuyo partido empezó hace más de GRADE_DELAY_H, y nunca con menos de
     HISTORY_MIN_REMAINING (100) créditos en la cuenta.
-  - CLV (apagado por defecto, CLV_ENABLED=false): 1 crédito por cada
+  - Cierre gratis (siempre): mientras el partido no empezó, cada carga del
+    dashboard anota el último precio justo visto del lado del pick. CLV =
+    cuota del pick contra ese precio. Con REFRESH_INTERVAL_MIN=180 ese
+    "cierre" puede ser de hasta unas 3 h antes del partido.
+  - CLV exacto (apagado por defecto, CLV_ENABLED=false): 1 crédito por cada
     partido+mercado con picks, pedido una vez dentro de los CLV_WINDOW_MIN
     previos al inicio (solo Pinnacle, 1 mercado).
 
@@ -25,6 +29,7 @@ errores solo se loguean.
 """
 
 import json
+import math
 import os
 import sqlite3
 import logging
@@ -607,13 +612,58 @@ def maybe_capture_clv(fetch_event_odds: Callable[[str, str, str], dict],
                         (c_odds, round(c_prob * 100, 2) if c_prob else None, clv, _iso(now), p["id"]))
 
 # ---------------------------------------------------------------------------
+# Cierre gratis: último precio justo visto antes del partido (0 créditos)
+# ---------------------------------------------------------------------------
+_seen_close: dict[str, float] = {}
+
+
+def update_closing(signals: list, sport_keys: dict) -> int:
+    """Anota en los picks pendientes que todavía no empezaron la prob. justa
+    actual de su mismo lado y línea, y el CLV contra la cuota del pick.
+    Devuelve cuántos picks se actualizaron."""
+    if CLV_ENABLED:
+        return 0  # el CLV pago usa las mismas columnas y vale más
+    now = _now()
+    cand: dict[str, dict] = {}
+    for s in signals or []:
+        sk = sport_keys.get(s.get("sport"))
+        st = _parse_iso(s.get("start_time"))
+        if not sk or not st or st <= now or s.get("probability") is None or not s.get("outcome"):
+            continue
+        cand[pick_id(sk, s)] = s
+    if not cand:
+        return 0
+    todo = []
+    with _db() as db:
+        rows = db.all("SELECT id, market, point, odds, decimal_odds FROM picks "
+                      "WHERE status = 'pending' AND start_time > ?", (_iso(now),))
+        for p in rows:
+            s = cand.get(p["id"])
+            if not s:
+                continue
+            if p["market"] != "ML" and _num(s.get("point")) != p.get("point"):
+                continue  # la línea se movió: no es el mismo precio
+            prob = float(s["probability"]) / 100
+            if _seen_close.get(p["id"]) == prob:
+                continue
+            dec = p.get("decimal_odds") or _american_to_decimal(p.get("odds"))
+            clv = round((dec * prob - 1) * 100, 2) if dec else None
+            todo.append((s.get("odds"), round(prob * 100, 2), clv, _iso(now), p["id"]))
+        if todo:
+            db.many("UPDATE picks SET closing_odds = ?, closing_fair_prob = ?, clv = ?, closing_at = ? WHERE id = ?", todo)
+    for t in todo:
+        _seen_close[t[4]] = t[1] / 100
+    return len(todo)
+
+# ---------------------------------------------------------------------------
 # Punto de entrada desde get_dashboard (en segundo plano)
 # ---------------------------------------------------------------------------
 _last_check = 0.0
 _run_lock = threading.Lock()
 
 
-def _run(dash: dict, include_top: bool, sport_keys: dict, fetch_scores, fetch_event_odds, remaining) -> None:
+def _run(dash: dict, include_top: bool, sport_keys: dict, fetch_scores, fetch_event_odds, remaining,
+         signals: Optional[list] = None) -> None:
     global _last_check
     if not _run_lock.acquire(blocking=False):
         return  # ya hay una pasada en curso
@@ -625,6 +675,10 @@ def _run(dash: dict, include_top: bool, sport_keys: dict, fetch_scores, fetch_ev
         except Exception as e:
             logger.warning("Historial: no se pudieron guardar picks: %s", e)
             return
+        try:
+            update_closing(signals or [], sport_keys)
+        except Exception as e:
+            logger.warning("Historial: no se pudo anotar el cierre: %s", e)
         if time.time() - _last_check < CHECK_EVERY_S:
             return
         _last_check = time.time()
@@ -643,13 +697,16 @@ def _run(dash: dict, include_top: bool, sport_keys: dict, fetch_scores, fetch_ev
 def process_dashboard(dash: dict, include_top: bool, sport_keys: dict,
                       fetch_scores: Callable[[str], list],
                       fetch_event_odds: Callable[[str, str, str], dict],
-                      remaining: Callable[[], Optional[int]]) -> None:
-    """Guarda/califica en un hilo aparte para no demorar la respuesta."""
+                      remaining: Callable[[], Optional[int]],
+                      signals: Optional[list] = None) -> None:
+    """Guarda/califica en un hilo aparte para no demorar la respuesta.
+    signals: todas las señales del día, para anotar el precio de cierre."""
     if not HISTORY_ENABLED:
         return
     snap = {k: list(dash.get(k) or []) for k in ("top_plays", "efficiency_green", "efficiency_blue", "high_odds", "favorites")}
     threading.Thread(
-        target=_run, args=(snap, include_top, dict(sport_keys), fetch_scores, fetch_event_odds, remaining),
+        target=_run, args=(snap, include_top, dict(sport_keys), fetch_scores, fetch_event_odds, remaining,
+                           list(signals or [])),
         daemon=True, name="history",
     ).start()
 
@@ -740,6 +797,108 @@ def _in_tier(r: dict, tier: str) -> bool:
     if tier == "fav":
         return r.get("is_fav") == 1
     return False
+
+
+# ---------------------------------------------------------------------------
+# Rendimiento: ¿cada estrategia es rentable y fiable?
+# ---------------------------------------------------------------------------
+PERF_TARGET: int = int(os.getenv("PERF_TARGET_PICKS", "200"))
+PERF_MIN_BAD: int = 30      # con menos, ni siquiera "No rentable" es seguro
+CLV_MIN: int = 30
+
+
+def _ci(xs: list) -> tuple[Optional[float], Optional[float]]:
+    """(media, margen al 95%) de una lista."""
+    n = len(xs)
+    if not n:
+        return None, None
+    m = sum(xs) / n
+    if n < 2:
+        return m, None
+    sd = math.sqrt(sum((x - m) ** 2 for x in xs) / (n - 1))
+    return m, 1.96 * sd / math.sqrt(n)
+
+
+def verdict(n: int, roi: Optional[float], ci: Optional[float],
+            clv: Optional[float] = None, clv_ci: Optional[float] = None, clv_n: int = 0) -> dict:
+    """roi y ci en %. Devuelve {code, title, text, clv_text}."""
+    clv_text = None
+    if clv_n >= CLV_MIN and clv is not None and clv_ci is not None:
+        if clv - clv_ci > 0:
+            clv_text = "Consigue mejor precio que el de cierre: buena señal de que la estrategia tiene ventaja."
+        elif clv + clv_ci < 0:
+            clv_text = "Consigue peor precio que el de cierre: mala señal, el mercado se mueve en su contra."
+        else:
+            clv_text = "Contra el precio de cierre, por ahora no se ve ventaja ni desventaja."
+    elif clv_n:
+        clv_text = f"Precio de cierre: {clv_n} de {CLV_MIN} picks necesarios para opinar."
+    if not n or roi is None:
+        return {"code": "wait", "title": "⏳ Sin resultados todavía", "text": "Todavía no hay picks calificados.", "clv_text": clv_text}
+    hi = roi + (ci or 0)
+    lo = roi - (ci or 0)
+    if n >= PERF_MIN_BAD and ci is not None and hi < 0:
+        return {"code": "bad", "title": "❌ No rentable",
+                "text": "Pierde incluso contando la mala suerte posible.", "clv_text": clv_text}
+    if n < PERF_TARGET:
+        lean = "va ganando" if roi > 0 else "va perdiendo"
+        return {"code": "wait", "title": f"⏳ Faltan datos ({n} de {PERF_TARGET})",
+                "text": f"Por ahora {lean}, pero con tan pocos picks puede ser suerte.", "clv_text": clv_text}
+    if lo > 0:
+        return {"code": "good", "title": "✅ Rentable y fiable",
+                "text": "Gana incluso descontando la buena suerte posible.", "clv_text": clv_text}
+    if roi > 0:
+        return {"code": "maybe", "title": "🟡 Rentable, pero sin confirmar",
+                "text": "Va ganando, pero todavía puede ser suerte.", "clv_text": clv_text}
+    return {"code": "bad", "title": "❌ No rentable",
+            "text": "Con muchos picks, sigue perdiendo.", "clv_text": clv_text}
+
+
+def _perf(rows: list[dict]) -> dict:
+    g = [r for r in rows if r["status"] in ("won", "lost", "push")]
+    wl = [r for r in g if r["status"] in ("won", "lost")]
+    won = sum(1 for r in wl if r["status"] == "won")
+    roi, ci = _ci([r.get("profit") or 0 for r in g])
+    clvs = [r["clv"] for r in rows if r.get("clv") is not None]
+    clv, clv_ci = _ci(clvs)
+    roi_p = round(roi * 100, 1) if roi is not None else None
+    # Con menos de 10 picks el margen sale engañosamente chico (3 de 3 ganados
+    # parecen "±7%"): no se muestra.
+    ci_p = round(ci * 100, 1) if ci is not None and len(g) >= 10 else None
+    dates = sorted(r["pick_date"] for r in g if r.get("pick_date"))
+    return {
+        "graded": len(g), "won": won, "lost": len(wl) - won,
+        "push": len(g) - len(wl),
+        "pending": sum(1 for r in rows if r["status"] == "pending"),
+        "expected_wins": round(sum((r.get("probability") or 0) / 100 for r in wl), 1),
+        "profit_per_10": round(sum((r.get("profit") or 0) for r in g) * 10, 2),
+        "roi": roi_p, "roi_ci": ci_p,
+        "avg_odds": round(sum(r["odds"] for r in g if r.get("odds")) / len(g)) if g else None,
+        "clv": round(clv, 2) if clv is not None else None,
+        "clv_ci": round(clv_ci, 2) if clv_ci is not None else None,
+        "clv_n": len(clvs),
+        "first_date": dates[0] if dates else None,
+        "last_date": dates[-1] if dates else None,
+        "verdict": verdict(len(g), roi_p, ci_p,
+                           round(clv, 2) if clv is not None else None,
+                           round(clv_ci, 2) if clv_ci is not None else None, len(clvs)),
+    }
+
+
+def performance() -> dict:
+    with _db() as db:
+        rows = db.all("SELECT * FROM picks")
+    tiers = []
+    for k in TIER_FILTERS:
+        tr = [r for r in rows if _in_tier(r, k)]
+        if tr:
+            p = _perf(tr)
+            by_sport = {}
+            for r in tr:
+                by_sport.setdefault(r["sport"], []).append(r)
+            p["by_sport"] = sorted(({"sport": s, **{x: v for x, v in _perf(v).items() if x != "verdict"}}
+                                    for s, v in by_sport.items()), key=lambda x: x["graded"], reverse=True)
+            tiers.append({"tier": k, "label": TIER_LABELS[k], **p})
+    return {"tiers": tiers, "target": PERF_TARGET, "clv_min": CLV_MIN, "clv_paid": CLV_ENABLED}
 
 
 def config() -> dict:

@@ -10,7 +10,7 @@ from unittest import mock
 
 KEY = "FAKEKEY1234567890"
 _tmp = tempfile.mkdtemp()
-os.environ.update(ODDS_API_KEY=KEY, HISTORY_ENABLED="0", ONLY_TODAY="0", DATABASE_URL="",
+os.environ.update(ODDS_API_KEY=KEY, HISTORY_ENABLED="0", INJURIES_ENABLED="0", ONLY_TODAY="0", DATABASE_URL="",
                   USAGE_FILE=os.path.join(_tmp, "usage.json"), HISTORY_DB=os.path.join(_tmp, "h.db"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -182,6 +182,96 @@ class OnePickPerGame(unittest.TestCase):
                 self.assertEqual(h._dedupe_flags(db), 1)
                 self.assertEqual(h._dedupe_flags(db), 0)
                 self.assertEqual(db.all("SELECT is_top FROM picks WHERE id LIKE '%|SPR|%'")[0]["is_top"], 0)
+
+
+class Injuries(unittest.TestCase):
+    def payload(self):
+        now = datetime.now(timezone.utc)
+        iso = lambda h: (now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%MZ")
+        return {"injuries": [
+            {"displayName": "LA Clippers", "injuries": [
+                {"status": "Out", "date": iso(200), "athlete": {"shortName": "K. Leonard"}, "shortComment": "rodilla"},
+                {"status": "Day-To-Day", "date": iso(5), "athlete": {"shortName": "J. Harden"}},
+                {"status": "Active", "date": iso(1), "athlete": {"shortName": "X. Activo"}}]},
+            {"displayName": "Montreal Canadiens", "injuries": [
+                {"status": "Out", "date": iso(300), "athlete": {"shortName": "P. Lejos"}}]},
+        ]}
+
+    def test_parse_traduce_ordena_y_quita_activos(self):
+        teams = e.injuries.parse(self.payload(), datetime.now(timezone.utc))
+        cl = teams["LA Clippers"]
+        self.assertEqual([(x["player"], x["status"], x["recent"]) for x in cl],
+                         [("J. Harden", "Día a día", True), ("K. Leonard", "Fuera", False)])
+
+    def test_une_nombres_de_odds_api_con_espn(self):
+        teams = e.injuries.parse(self.payload(), datetime.now(timezone.utc))
+        self.assertEqual(e.injuries.match_team("Los Angeles Clippers", teams), "LA Clippers")
+        self.assertEqual(e.injuries.match_team("Montréal Canadiens", teams), "Montreal Canadiens")
+        self.assertIsNone(e.injuries.match_team("Boston Bruins", teams))
+
+    def test_for_games_y_ligas_sin_datos(self):
+        inj = e.injuries
+        teams = inj.parse(self.payload(), datetime.now(timezone.utc))
+        games = [{"sport": "NBA", "home_team": "Los Angeles Clippers", "away_team": "Miami Heat"},
+                 {"sport": "NCAAB", "home_team": "Duke", "away_team": "UNC"}]
+        with mock.patch.object(inj, "INJURIES_ENABLED", True), mock.patch.object(inj, "_cache", {}), \
+                mock.patch.object(inj, "_fetch", return_value=teams) as f:
+            res = inj.for_games(games)
+            inj.for_games(games)
+        self.assertEqual(f.call_count, 1)  # caché: ESPN una sola vez
+        self.assertEqual(res["coverage"], {"NBA": True, "NCAAB": False})
+        self.assertEqual(res["teams"]["NBA"]["Los Angeles Clippers"]["total"], 2)
+        self.assertNotIn("Miami Heat", res["teams"]["NBA"])
+
+    def test_si_espn_falla_no_rompe(self):
+        inj = e.injuries
+        with mock.patch.object(inj, "INJURIES_ENABLED", True), mock.patch.object(inj, "_cache", {}), \
+                mock.patch.object(inj, "_fetch", side_effect=requests.ConnectionError("x")):
+            res = inj.for_games([{"sport": "NBA", "home_team": "A", "away_team": "B"}])
+        self.assertEqual(res["coverage"], {"NBA": False})
+
+
+class ClosingAndPerformance(unittest.TestCase):
+    def test_cierre_gratis_y_clv(self):
+        h = e.history
+        path = os.path.join(_tmp, "clv.db")
+        start = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        sig = {"sport": "NHL", "event_id": "g9", "start_time": start, "short_market": "ML",
+               "outcome": "A", "odds": 150, "decimal_odds": 2.5, "probability": 40.0, "color": "blue"}
+        with mock.patch.object(h, "HISTORY_DB", path), mock.patch.object(h, "_schema_ready", False), \
+                mock.patch.object(h, "_seen_flags", {}), mock.patch.object(h, "_seen_close", {}):
+            h.record({"high_odds": [sig]}, True, {"NHL": "x"})
+            # Más tarde el precio justo de ese lado sube a 44%: el pick (2.5) le ganó al cierre.
+            self.assertEqual(h.update_closing([{**sig, "probability": 44.0, "odds": 125}], {"NHL": "x"}), 1)
+            self.assertEqual(h.update_closing([{**sig, "probability": 44.0, "odds": 125}], {"NHL": "x"}), 0)
+            r = h.query(limit=5)["rows"][0]
+            self.assertEqual((r["closing_fair_prob"], r["clv"], r["closing_odds"]), (44.0, 10.0, 125))
+
+    def test_veredictos(self):
+        v = e.history.verdict
+        self.assertEqual(v(0, None, None)["code"], "wait")
+        self.assertEqual(v(45, -18.0, 25.0)["code"], "wait")
+        self.assertIn("45 de 200", v(45, -18.0, 25.0)["title"])
+        self.assertEqual(v(60, -30.0, 20.0)["code"], "bad")       # pierde aun con suerte
+        self.assertEqual(v(250, 4.9, 5.7)["code"], "maybe")
+        self.assertEqual(v(400, 6.0, 4.0)["code"], "good")
+        self.assertEqual(v(400, -2.0, 4.0)["code"], "bad")
+        self.assertIn("buena señal", v(400, 1, 1, clv=2.0, clv_ci=1.0, clv_n=50)["clv_text"])
+
+    def test_performance_por_nivel(self):
+        h = e.history
+        path = os.path.join(_tmp, "perf.db")
+        with mock.patch.object(h, "HISTORY_DB", path), mock.patch.object(h, "_schema_ready", False), \
+                mock.patch.object(h, "_seen_flags", {}):
+            sigs = [{"sport": "NHL", "event_id": f"p{i}", "start_time": "2020-01-01T00:00:00Z", "short_market": "ML",
+                     "outcome": "A", "odds": -150, "decimal_odds": 1.6667, "probability": 60.0} for i in range(3)]
+            h.record({"favorites": sigs}, True, {"NHL": "x"})
+            with h._db() as db:
+                db.exec("UPDATE picks SET status = 'won', profit = 0.6667 WHERE event_id IN ('p0', 'p1')")
+                db.exec("UPDATE picks SET status = 'lost', profit = -1 WHERE event_id = 'p2'")
+            t = h.performance()["tiers"][0]
+        self.assertEqual((t["tier"], t["won"], t["lost"], t["expected_wins"], t["profit_per_10"]), ("fav", 2, 1, 1.8, 3.33))
+        self.assertEqual(t["verdict"]["code"], "wait")
 
 
 class SpreadAnchor(unittest.TestCase):

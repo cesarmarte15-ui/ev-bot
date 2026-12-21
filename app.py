@@ -98,6 +98,16 @@ def api_history():
         logger.error("History error: %s", e, exc_info=True)
         return jsonify({"ok": False, "error": str(e), "config": history.config()}), 500
 
+@app.route("/api/performance")
+def api_performance():
+    """Rendimiento y veredicto por estrategia (0 créditos)."""
+    try:
+        return jsonify({"ok": True, **history.performance()})
+    except Exception as e:
+        logger.error("Performance error: %s", e, exc_info=True)
+        return jsonify({"ok": False, "error": str(e)}), 500
+
+
 @app.route("/api/usage")
 def api_usage():
     """Créditos de The Odds API (último valor visto en los headers)."""

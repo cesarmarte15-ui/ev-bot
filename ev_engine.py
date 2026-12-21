@@ -19,6 +19,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+import injuries  # noqa: E402  (ESPN, 0 créditos)
 import history  # noqa: E402  (después de load_dotenv: lee DATABASE_URL, CLV_ENABLED...)
 
 logging.basicConfig(
@@ -1842,6 +1843,11 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
     dash["top_plays"] = top_plays(game_best)
     dash["high_odds"] = high_odds_picks(all_signals)
     dash["favorites"] = favorite_picks(all_signals)
+    try:
+        dash["injuries"] = injuries.for_games(dash["all_games"])
+    except Exception as e:  # noqa: BLE001 — las lesiones son un extra
+        logger.warning("Lesiones no disponibles: %s", e)
+        dash["injuries"] = {"coverage": {}, "teams": {}}
 
     # Ticket Eficiencia: producto curado (requiere green/blue), queda
     # deshabilitado en la UI (display:none) pero se mantiene funcional.
@@ -1882,7 +1888,7 @@ def get_dashboard(selected_sports: list, force_refresh: bool = False) -> dict:
         history.process_dashboard(
             dash, include_top="ALL" in selected_sports, sport_keys=SPORTS_EFFICIENCY,
             fetch_scores=fetch_scores, fetch_event_odds=fetch_event_odds,
-            remaining=credits_remaining,
+            remaining=credits_remaining, signals=all_signals,
         )
     except Exception as e:
         logger.warning("Historial no disponible: %s", e)

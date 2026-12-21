@@ -134,6 +134,23 @@
   .gold  .stat-val{color:var(--gold)}  .red  .stat-val{color:var(--red)}
   .card-footer{display:flex;justify-content:space-between;align-items:center;font-size:11px;color:var(--muted)}
   .card-stake{font-weight:600;font-size:11px;padding:2px 8px;border-radius:5px;background:var(--bg3)}
+  .inj{font-size:11px;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:6px 9px;margin-bottom:10px;color:var(--muted)}
+  .inj summary{cursor:pointer;color:var(--text);font-weight:600}
+  .inj.alert{border-color:var(--red)}
+  .inj-alert{color:var(--red);font-weight:700;margin-top:4px}
+  .inj-row{margin-top:5px;line-height:1.45}
+  .inj-new{color:var(--red);font-weight:700}
+  .perf-line{font-size:11px;color:var(--muted);margin:0 0 10px}
+  .perf-card{background:var(--bg2);border:1px solid var(--border);border-left:4px solid var(--silver);border-radius:var(--radius);padding:16px;margin-bottom:14px}
+  .perf-card.good{border-left-color:var(--green)} .perf-card.maybe{border-left-color:var(--gold)} .perf-card.bad{border-left-color:var(--red)}
+  .perf-name{font-size:15px;font-weight:700}
+  .perf-verdict{font-size:15px;font-weight:700;margin:8px 0 2px}
+  .perf-card.good .perf-verdict{color:var(--green)} .perf-card.maybe .perf-verdict{color:var(--gold)} .perf-card.bad .perf-verdict{color:var(--red)}
+  .perf-text{font-size:12px;color:var(--muted);line-height:1.5}
+  .perf-nums{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin:12px 0}
+  .perf-num{background:var(--bg3);border-radius:8px;padding:8px 10px}
+  .perf-num b{display:block;font-size:15px}
+  .perf-num span{font-size:11px;color:var(--muted)}
   .card-reason{font-size:11px;color:var(--red);background:var(--red-dim);border-radius:6px;padding:6px 9px;margin-bottom:10px}
 
   /* ODDS */
@@ -277,6 +294,7 @@
   <button class="tab" onclick="showTab('high')"      id="tab-high">💰 Cuotas Altas</button>
   <button class="tab" onclick="showTab('tickets')"   id="tab-tickets">🎟 Tickets</button>
   <button class="tab" onclick="showTab('historial')" id="tab-historial">📜 Historial</button>
+  <button class="tab" onclick="showTab('rend')"      id="tab-rend">📈 Rendimiento</button>
   <button class="tab" onclick="showTab('debug')"     id="tab-debug">🛠 Debug</button>
 </div>
 
@@ -393,6 +411,15 @@
     <div id="tickets-container" style="display:none"></div>
   </div>
 
+  <!-- RENDIMIENTO -->
+  <div class="tab-content" id="content-rend">
+    <div class="section-header">
+      <span class="section-title">📈 ¿Qué estrategia funciona?</span>
+    </div>
+    <p class="hist-note">Cada estrategia se juzga sola con sus picks ya calificados, a $10 por pick. El margen (±) es lo que puede explicar la suerte: solo cuando la ganancia lo supera se puede hablar de "fiable", y eso suele pedir unos 200 picks. "Precio de cierre" compara la cuota a la que salió cada pick con el último precio justo antes del partido (gratis, hasta unas 3 h antes): ganarle al cierre de forma constante es la mejor señal temprana de una estrategia buena. 0 créditos.</p>
+    <div id="perf-container"></div>
+  </div>
+
   <!-- HISTORIAL -->
   <div class="tab-content" id="content-historial">
     <div class="section-header">
@@ -455,6 +482,7 @@ function showTab(name) {
   document.getElementById('content-' + name).classList.add('active');
   document.getElementById('tab-' + name).classList.add('active');
   if (name === 'historial' && !historyLoaded) loadHistory();
+  if (name === 'rend') loadPerformance(true);
 }
 
 // ── SELECTOR DE LIGA ──────────────────────────────────────
@@ -547,6 +575,8 @@ function showLoading() {
 
 // ── RENDER ALL ────────────────────────────────────────────
 function renderAll(data) {
+  lastDash = data;
+  INJ = data.injuries || { coverage: {}, teams: {} };
   const gw = document.getElementById('global-warnings');
   if (gw) gw.innerHTML = warningsBanner(data.warnings);
   renderCacheInfo(data);
@@ -643,7 +673,7 @@ function renderTopPlays(data) {
   const ct = document.getElementById('top-count');
   if (ct) ct.textContent = picks.length;
   el.innerHTML = picks.length
-    ? picks.map(renderCard).join('')
+    ? picks.map(s => renderCard({ ...s, _tier: 'top' })).join('')
     : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">No hay juegos por empezar hoy en ninguna liga.</div></div>`;
 }
 
@@ -654,7 +684,7 @@ function renderFavorites(data) {
   document.getElementById('fav-grid').innerHTML = picks.length
     ? picks.map(s => {
         const time = s.start_time ? new Date(s.start_time).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'}) : '';
-        return renderEdgeCard({ ...s, game: time ? `🕐 ${time} · ${s.game||''}` : s.game });
+        return renderEdgeCard({ ...s, _tier: 'fav', game: time ? `🕐 ${time} · ${s.game||''}` : s.game });
       }).join('')
     : `<div class="empty-state"><div class="empty-icon">📭</div><div class="empty-msg">No hay favoritos de 55-70% por jugarse hoy.</div></div>`;
 }
@@ -687,6 +717,8 @@ function renderHighOddsCard(sig) {
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''} · ${sig.short_market||sig.market||''}</div>
       ${sig.ev_suspicious ? '<div class="card-reason">⚠ EV sospechoso: revisa lesiones y confirma la cuota</div>' : ''}
+      ${injuryBlock(sig)}
+      ${perfLine('high')}
       <div class="payout">
         <div>
           <div class="payout-main">Ganas $${(sig.profit_per_10 ?? 0).toFixed(2)} por cada $10</div>
@@ -810,6 +842,8 @@ function renderCard(sig) {
       <div class="card-selection">${sig.selection||''}</div>
       ${noSharpBadge(sig)}
       ${color==='red' && sig.reason ? `<div class="card-reason">${sig.reason}</div>` : ''}
+      ${injuryBlock(sig)}
+      ${perfLine(sig._tier || (color === 'green' || color === 'blue' ? color : null))}
       <div class="fd-pick">
         <div>
           <div class="fd-pick-label">📋 FanDuel Pick</div>
@@ -860,6 +894,8 @@ function renderEdgeCard(sig) {
       <div class="card-game">${sig.game||''}</div>
       <div class="card-selection">${sig.selection||''}</div>
       ${noSharpBadge(sig)}
+      ${injuryBlock(sig)}
+      ${perfLine(sig._tier)}
       <div class="fd-pick">
         <div>
           <div class="fd-pick-label">📋 FanDuel Pick</div>
@@ -879,6 +915,97 @@ function renderEdgeCard(sig) {
         <span class="book-line">🏦 Mejor precio: ${sig.bookmaker||'--'} ${oddsStr}</span>
       </div>
     </div>`;
+}
+
+// ── LESIONES (ESPN, 0 créditos) ───────────────────────────
+let INJ = { coverage: {}, teams: {} };
+let lastDash = null;
+function injuryBlock(sig) {
+  const lg = sig.sport;
+  const sides = [sig.away_team, sig.home_team].filter(Boolean);
+  if (!lg || !sides.length || !(lg in (INJ.coverage || {}))) return '';
+  if (!INJ.coverage[lg]) {
+    return `<div class="inj">🚑 Sin datos de lesiones para ${escHtml(lg)}${sig.ev_suspicious ? ': búscalas tú antes de apostar.' : '.'}</div>`;
+  }
+  const teams = (INJ.teams || {})[lg] || {};
+  let total = 0, recent = 0;
+  const rows = [];
+  sides.forEach(t => {
+    const d = teams[t];
+    if (!d || !d.total) return;
+    total += d.total;
+    recent += d.list.filter(x => x.recent).length;
+    const items = d.list.map(x =>
+      `<span title="${escAttr(x.note || '')}">${x.recent ? '<span class="inj-new">🆕</span> ' : ''}${escHtml(x.player)} (${escHtml(x.status)})</span>`).join(', ');
+    const more = d.total > d.list.length ? ` y ${d.total - d.list.length} más` : '';
+    rows.push(`<div class="inj-row"><b>${escHtml(t)}:</b> ${items}${more}</div>`);
+  });
+  if (!total) return `<div class="inj">🚑 Sin bajas informadas en ESPN</div>`;
+  const alert = sig.ev_suspicious && recent;
+  return `<details class="inj${alert ? ' alert' : ''}">
+    <summary>🚑 ${total} baja${total > 1 ? 's' : ''}${recent ? ` · ${recent} 🆕 con noticias de las últimas ${INJ.recent_h || 48} h` : ''}</summary>
+    ${rows.join('')}
+  </details>${alert ? `<div class="card-reason">🚑 Hay noticias de lesiones de las últimas ${INJ.recent_h || 48} h: el EV puede ser falso.</div>` : ''}`;
+}
+
+// ── RENDIMIENTO (0 créditos) ──────────────────────────────
+let PERF = null;
+let perfLoading = null;
+function perfLine(tier) {
+  const t = PERF && tier ? PERF[tier] : null;
+  if (!t || !t.graded) return '';
+  return `<div class="perf-line">📈 ${escHtml(t.label)}: ${t.won}-${t.lost} · ${signed(t.profit_per_10, 2)} · ${escHtml(t.verdict.title)}</div>`;
+}
+function loadPerformance(render = false) {
+  if (!perfLoading) {
+    perfLoading = fetch('/api/performance').then(r => r.json()).then(d => {
+      if (!d.ok) throw new Error(d.error || 'error');
+      PERF = {};
+      (d.tiers || []).forEach(t => { PERF[t.tier] = t; });
+      PERF._data = d;
+      if (lastDash) renderAll(lastDash);
+      return d;
+    }).finally(() => { setTimeout(() => { perfLoading = null; }, 60 * 1000); });
+  }
+  if (render) {
+    const el = document.getElementById('perf-container');
+    if (el && !PERF) el.innerHTML = `<div class="loading-overlay"><div class="loading-spinner"></div> Cargando...</div>`;
+    perfLoading.then(renderPerformance).catch(e => {
+      if (el) el.innerHTML = `<div class="empty-state"><div class="empty-msg">No se pudo cargar el rendimiento: ${escHtml(e.message)}</div></div>`;
+    });
+  }
+  return perfLoading;
+}
+function renderPerformance(d) {
+  const el = document.getElementById('perf-container');
+  const tiers = (d && d.tiers) || [];
+  if (!tiers.length) { el.innerHTML = `<div class="empty-state"><div class="empty-msg">Todavía no hay picks guardados.</div></div>`; return; }
+  el.innerHTML = tiers.map(t => {
+    const v = t.verdict || {};
+    const luck = t.won + t.lost
+      ? `Ganó ${t.won} de ${t.won + t.lost}; según sus probabilidades tocaban ${t.expected_wins}.` : '';
+    const clv = t.clv_n
+      ? `<div class="perf-num"><b>${signed(t.clv, 1, '%')}${t.clv_ci != null ? ' ±' + t.clv_ci.toFixed(1) : ''}</b><span>Precio de cierre (${t.clv_n} picks)</span></div>` : '';
+    const sports = (t.by_sport || []).filter(s => s.graded).map(s =>
+      `<tr><td>${escHtml(s.sport)}</td><td>${s.won}-${s.lost}</td><td>${signed(s.profit_per_10, 2)}</td><td>${signed(s.roi, 1, '%')}</td></tr>`).join('');
+    return `
+      <div class="perf-card ${escAttr(v.code || 'wait')}">
+        <div class="perf-name">${escHtml(t.label)}</div>
+        <div class="perf-verdict">${escHtml(v.title || '')}</div>
+        <div class="perf-text">${escHtml(v.text || '')} ${escHtml(luck)}</div>
+        <div class="perf-nums">
+          <div class="perf-num"><b>${t.won}-${t.lost}${t.push ? '-' + t.push : ''}</b><span>Ganados-perdidos${t.pending ? ` · ${t.pending} pendientes` : ''}</span></div>
+          <div class="perf-num"><b>${signed(t.profit_per_10, 2)}</b><span>Ganancia a $10</span></div>
+          <div class="perf-num"><b>${t.roi != null ? signed(t.roi, 1, '%') + (t.roi_ci != null ? ' ±' + t.roi_ci.toFixed(1) : '') : '--'}</b><span>ROI y margen de suerte</span></div>
+          <div class="perf-num"><b>${t.avg_odds != null ? fmtOdds(t.avg_odds) : '--'}</b><span>Cuota media</span></div>
+          ${clv}
+        </div>
+        ${v.clv_text ? `<div class="perf-text">📉 ${escHtml(v.clv_text)}</div>` : ''}
+        ${sports ? `<details style="margin-top:10px"><summary class="perf-text" style="cursor:pointer">Por liga</summary>
+          <div class="table-wrap"><table class="sports-table hist-table"><thead><tr><th>Liga</th><th>G-P</th><th>$10</th><th>ROI</th></tr></thead><tbody>${sports}</tbody></table></div></details>` : ''}
+        ${t.first_date ? `<div class="perf-text" style="margin-top:8px">Del ${escHtml(t.first_date)} al ${escHtml(t.last_date)}.</div>` : ''}
+      </div>`;
+  }).join('');
 }
 
 // Cuota alta (>= +150) sin Pinnacle como ancla del precio justo: el EV
@@ -1128,7 +1255,7 @@ function renderHistoryNote(cfg) {
   if (cfg.enabled === false) parts.push('⚠ Historial desactivado (HISTORY_ENABLED=0).');
   if (cfg.backend && !cfg.persistent) parts.push('⚠ Guardado en SQLite local: en Render se borra en cada deploy. Configurá DATABASE_URL (Neon) para conservarlo.');
   parts.push(`Se guarda cada pick la primera vez que aparece, con la cuota y el EV de ese momento (0 créditos). Los resultados se califican con los marcadores de The Odds API: una consulta por liga cada ${cfg.scores_interval_h ?? 48} h (${cfg.scores_cost ?? 2} créditos), solo si hay picks pendientes y quedan al menos ${cfg.min_remaining ?? 100} créditos. Un pick que no se califica dentro de 3 días queda "Sin resultado".`);
-  parts.push(`Ganancia y ROI a apuesta fija de $10 por pick. CLV: ${cfg.clv_enabled ? 'activado' : 'desactivado (CLV_ENABLED=false)'}.`);
+  parts.push(`Ganancia y ROI a apuesta fija de $10 por pick. CLV: ${cfg.clv_enabled ? 'exacto, con Pinnacle justo antes del partido (1 crédito por partido)' : 'gratis, contra el último precio visto antes del partido (hasta unas 3 h antes)'}.`);
   document.getElementById('hist-note').innerHTML = parts.map(escHtml).join('<br>');
 }
 
@@ -1267,6 +1394,7 @@ function scheduleAutoRefresh() {
 initLeagueSelect();
 initHistoryFilters();
 loadData().then(() => { refreshLeagueStatus(); scheduleAutoRefresh(); });
+loadPerformance().catch(() => {});
 </script>
 </body>
 </html>
