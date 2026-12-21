@@ -156,6 +156,34 @@ class HighOddsOrder(unittest.TestCase):
                          [(170, False), (300, False), (160, True), (450, True)])
 
 
+class OnePickPerGame(unittest.TestCase):
+    def sig(self, market, outcome):
+        return {"sport": "NHL", "event_id": "g1", "start_time": "2099-01-01T00:00:00Z",
+                "short_market": market, "outcome": outcome, "odds": -150, "color": "blue"}
+
+    def test_no_guarda_picks_opuestos_y_limpia_los_viejos(self):
+        h = e.history
+        path = os.path.join(_tmp, "dup.db")
+        with mock.patch.object(h, "HISTORY_DB", path), mock.patch.object(h, "_schema_ready", False), \
+                mock.patch.object(h, "_seen_flags", {}):
+            keys = {"NHL": "x"}
+            ml, spr = self.sig("ML", "Minnesota Wild"), self.sig("SPR", "Montreal")
+            self.assertEqual(h.record({"top_plays": [ml], "efficiency_blue": [ml]}, True, keys), 1)
+            # Otra actualización elige el otro lado: no entra en Top ni PROBABLE...
+            self.assertEqual(h.record({"top_plays": [spr], "efficiency_blue": [spr]}, True, keys), 0)
+            # ...pero sí en otro nivel que todavía no tiene pick de ese partido.
+            self.assertEqual(h.record({"high_odds": [spr]}, True, keys), 1)
+            rows = {r["id"].split("|")[2]: r for r in h.query(limit=10)["rows"]}
+            self.assertEqual((rows["ML"]["is_top"], rows["ML"]["is_eff"], rows["ML"]["is_high"]), (1, 1, 0))
+            self.assertEqual((rows["SPR"]["is_top"], rows["SPR"]["is_eff"], rows["SPR"]["is_high"]), (0, 0, 1))
+            # Duplicados guardados antes del arreglo: queda el primero.
+            with h._db() as db:
+                db.exec("UPDATE picks SET is_top = 1, created_at = 'z' WHERE id LIKE '%|SPR|%'")
+                self.assertEqual(h._dedupe_flags(db), 1)
+                self.assertEqual(h._dedupe_flags(db), 0)
+                self.assertEqual(db.all("SELECT is_top FROM picks WHERE id LIKE '%|SPR|%'")[0]["is_top"], 0)
+
+
 class SpreadAnchor(unittest.TestCase):
     def test_spread_usa_pinnacle(self):
         soft = [("A", -110, -3.5), ("B", -110, 3.5)]

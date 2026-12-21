@@ -123,6 +123,37 @@ def _migrate(db: "_DB") -> None:
         db.exec("ALTER TABLE picks ADD COLUMN IF NOT EXISTS is_fav INTEGER NOT NULL DEFAULT 0")
     elif "is_fav" not in {r["name"] for r in db.all("PRAGMA table_info(picks)")}:
         db.exec("ALTER TABLE picks ADD COLUMN is_fav INTEGER NOT NULL DEFAULT 0")
+    n = _dedupe_flags(db)
+    if n:
+        logger.info("Historial: %d picks duplicados de un mismo partido quitados de su nivel", n)
+
+
+FLAGS = ("is_top", "is_eff", "is_high", "is_fav")
+
+
+def _game_of(pid: str) -> str:
+    """Partido de un pick: el id sin mercado ni lado (ver pick_id)."""
+    return pid.rsplit("|", 2)[0]
+
+
+def _dedupe_flags(db: "_DB") -> int:
+    """Un solo pick por partido en cada nivel: si el pick elegido cambió entre
+    actualizaciones (p. ej. Minnesota ML y después Montréal +1.5), vale el
+    primero que se guardó y los demás dejan ese nivel. La fila no se borra."""
+    rows = db.all("SELECT id, created_at, is_top, is_eff, is_high, is_fav FROM picks "
+                  "WHERE is_top = 1 OR is_eff = 1 OR is_high = 1 OR is_fav = 1")
+    rows.sort(key=lambda r: (r["created_at"] or "", r["id"]))
+    owner: dict = {}
+    fixes = 0
+    for r in rows:
+        for f in FLAGS:
+            if r[f] != 1:
+                continue
+            key = (_game_of(r["id"]), f)
+            if owner.setdefault(key, r["id"]) != r["id"]:
+                db.exec(f"UPDATE picks SET {f} = 0 WHERE id = ?", (r["id"],))
+                fixes += 1
+    return fixes
 
 
 _db_lock = threading.Lock()
@@ -337,6 +368,25 @@ def record(dash: dict, include_top: bool, sport_keys: dict) -> int:
     if not todo:
         return 0
 
+    with _db() as db:
+        # Nivel ya ocupado por otro pick del mismo partido: no se suma otro.
+        since = _iso(_now() - timedelta(days=SCORES_DAYS_FROM + 1))
+        owner = {}
+        for row in db.all("SELECT id, is_top, is_eff, is_high, is_fav FROM picks WHERE start_time >= ?", (since,)):
+            for i, f in enumerate(FLAGS):
+                if row[f] == 1:
+                    owner.setdefault((_game_of(row["id"]), i), row["id"])
+        kept = []
+        for pid, r, flags in sorted(todo, key=lambda t: t[0]):
+            flags = tuple(int(bool(f) and owner.setdefault((_game_of(pid), i), pid) == pid)
+                          for i, f in enumerate(flags))
+            _seen_flags[pid] = tuple(max(p, f) for p, f in zip(_seen_flags.get(pid, (0, 0, 0, 0)), flags))
+            if any(flags):
+                kept.append((pid, r, flags))
+    todo = kept
+    if not todo:
+        return 0
+
     now = _iso(_now())
     params = []
     for pid, r, (top, eff, high, fav) in todo:
@@ -367,9 +417,6 @@ def record(dash: dict, include_top: bool, sport_keys: dict) -> int:
     """
     with _db() as db:
         db.many(sql, params)
-    for pid, _r, flags in todo:
-        prev = _seen_flags.get(pid, (0, 0, 0, 0))
-        _seen_flags[pid] = tuple(max(p, f) for p, f in zip(prev, flags))
     return len(todo)
 
 # ---------------------------------------------------------------------------
